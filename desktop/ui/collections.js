@@ -41,11 +41,12 @@ window.installChatCollectionTabs = (panel, changed) => {
     clear() { selected = null; },
     names: () => names,
     accept: item => selected === null || item.category === selected,
-    sync(items) {
+    sync(items, unread) {
       const counts = new Map([[null, 0], ['', 0]]);
-      for (const { category, messageCount } of items) {
-        counts.set(category, (counts.get(category) || 0) + messageCount);
-        counts.set(null, counts.get(null) + messageCount);
+      for (const { id, category } of items) {
+        const count = unread[id] || 0;
+        counts.set(category, (counts.get(category) || 0) + count);
+        counts.set(null, counts.get(null) + count);
       }
       const tr = window.i18n.translate;
       names = [...counts.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b));

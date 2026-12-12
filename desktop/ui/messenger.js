@@ -200,8 +200,7 @@ window.installMessenger = ({ api, self, internet, ensureInternet, remote, detach
       ...engine.catalog.groups.map(g => ({ id: `g:${g.id}`, avatar:g.avatar, preview:g.background, name:g.name, category:engine.catalog.collections?.['g:'+g.id]||'', detail:g.description }))
     ];
     const summaries = new Map((engine.catalog.conversations || []).map(summary => [summary.id, summary]));
-    for (const item of items) item.messageCount = summaries.get(item.id)?.messageCount || 0;
-    collectionFilter.sync(items);
+    collectionFilter.sync(items, engine.catalog.unread || {});
     const last = id => summaries.get(id)?.last?.receivedAt || 0;
     const pinRank=new Map((engine.catalog.pinOrder||[]).map((id,index)=>[id,index]));
     items.sort((a,b)=>Number(!!engine.catalog.pins?.[b.id])-Number(!!engine.catalog.pins?.[a.id])||(engine.catalog.pins?.[a.id]&&engine.catalog.pins?.[b.id]?(pinRank.get(a.id)??Number.MAX_SAFE_INTEGER)-(pinRank.get(b.id)??Number.MAX_SAFE_INTEGER):0)||last(b.id)-last(a.id));

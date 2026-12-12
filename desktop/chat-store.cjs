@@ -175,11 +175,8 @@ class ChatStore {
   list() {
     const data = this.load(), conversations = new Map();
     for (const message of data.messages) {
-      if (!conversations.has(message.conversation)) conversations.set(message.conversation, { id: message.conversation, messageCount: 0 });
-      if (message.deleted) continue;
-      const summary = conversations.get(message.conversation);
-      summary.last = message;
-      summary.messageCount++;
+      if (!conversations.has(message.conversation)) conversations.set(message.conversation, { id: message.conversation });
+      if (!message.deleted) conversations.get(message.conversation).last = message;
     }
     return {collections:{...data.collections},storyEvents:(data.storyEvents||[]).filter(e=>data.stories?.some(s=>s.id===e.story&&s.expiresAt>Date.now())).map(e=>({...e,pending:undefined})),storySeen:{...data.storySeen},blocked:{...data.blocked},emojiUsage:{...data.emojiUsage},storyDeletes:(data.storyDeletes||[]).filter(s=>s.at>Date.now()-86400000),stories:(data.stories||[]).filter(s=>s.expiresAt>Date.now()&&!this.isBlocked(s.sender)),messagePins:{...data.messagePins},unseenReactions:{...data.unseenReactions},scheduled:[...(data.scheduled||[])],filePolicies: {...data.filePolicies}, muted:{...data.muted}, pins:{...data.pins},pinOrder:[...(data.pinOrder||[])],lastSelected:data.lastSelected||'', unread:this.unread(), contacts: Object.values(data.contacts), groups: Object.values(data.groups), conversations: [...conversations.values()] };
   }

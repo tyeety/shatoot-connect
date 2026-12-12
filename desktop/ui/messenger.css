@@ -18,7 +18,7 @@
 
 /* A stable sidebar separates the connect form, group action and scrolling list. */
 .chat-sidebar{gap:12px;min-width:0}.chat-sidebar>*{flex-shrink:0}#chat-connect-form{margin:0;display:flex;flex-direction:column;gap:6px;min-width:0}#chat-new-group{margin:0;width:100%;min-height:36px;outline-offset:-2px}.chat-conversations{flex:1 1 0;min-height:0;padding:3px 2px 8px;overflow-y:auto;overflow-x:hidden}.chat-conversation{flex:0 0 auto;display:grid;grid-template-columns:36px minmax(0,1fr);column-gap:9px;align-items:center;min-height:64px;width:100%;position:relative;isolation:isolate;overflow:hidden}.chat-conversation>.profile-avatar{grid-row:1 / 3;width:36px;height:36px;margin:0;float:none}.chat-conversation b,.chat-conversation small{grid-column:2;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chat-connect-row input{width:0;flex:1 1 0}.messenger-grid{grid-template-columns:minmax(225px,260px) minmax(0,1fr)}
-.chat-collection-tabs{display:flex;gap:4px;max-width:100%;padding-block-end:3px;overflow-x:auto;overflow-y:hidden;scrollbar-color:var(--border) transparent}
+.chat-collection-tabs{display:flex;gap:4px;max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
 .chat-collection-tabs [role=tab]{display:inline-flex;align-items:center;gap:5px;flex:none;min-height:30px;max-width:100%;padding:4px 8px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--muted);font-size:12px;white-space:nowrap}
 .chat-collection-tabs [role=tab]:hover,.chat-collection-tabs [aria-selected=true]{background:var(--card);color:var(--text)}
 .chat-collection-tabs [aria-selected=true]{border-color:var(--accent)}

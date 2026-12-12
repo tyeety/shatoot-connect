@@ -13,6 +13,13 @@ extracts the matching section and rejects missing or incomplete release notes.
 
 ### Fixed
 
+## 0.35.20 — 2026-12-12
+
+### Changed
+
+- Hide the scrollbar in the Messages collection tabs while keeping horizontal scrolling available.
+- Show unread message counts on collection tabs and hide the badge when all messages are read.
+
 ## 0.35.19 — 2026-12-12
 
 ### Added
