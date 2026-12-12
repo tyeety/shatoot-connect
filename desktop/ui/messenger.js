@@ -5,7 +5,6 @@ window.installMessenger = ({ api, self, internet, ensureInternet, remote, detach
   let replying=null,composer;
   let stagingQueue=Promise.resolve(),stagingCount=0;
   let olderAvailable=false;
-  const collectionFilter=window.installCollectionFilter($('chat-conversations'),()=>render());
   let voice,extras,autoSelecting=false,renderedConversation='',historyRequest=0,dayFadeTimer,resizeFrame;
   const pendingNew=new Set();let readThrough=0;
   const logElement=$('chat-messages');
@@ -28,7 +27,16 @@ window.installMessenger = ({ api, self, internet, ensureInternet, remote, detach
   function presence(peer){return peer.deviceId===self.deviceId?self.status||'available':online(peer.deviceId)?peer.status||'available':discovery.peers.some(p=>p.deviceId===peer.deviceId)?peer.status||'available':'offline';}
   function person(element,peer,group=false){element.classList.add('person-label');let wrap=element.querySelector('.avatar-wrap'),name=element.querySelector('.person-name');if(!wrap||!name){element.replaceChildren(avatar(peer,group));wrap=element.firstChild;name=document.createElement('span');name.className='person-name';name.setAttribute('translate','no');element.append(name);}const img=wrap.querySelector('img'),src=peer.avatar||'assets/person.svg';if(img.getAttribute('src')!==src)img.src=src;img.onclick=event=>{event.stopPropagation();social?.showProfile(peer);};const dot=wrap.querySelector('.presence-dot');if(dot)dot.className='presence-dot presence-'+presence(peer);name.textContent=displayName(peer);}
   window.renderChatPerson=person;
-  const contacts=document.createElement('div');contacts.className='chat-contact-list';$('chat-conversations').before(contacts);contacts.append($('chat-conversations'),$('chat-new-group'));
+  const contacts=document.createElement('div');contacts.id='chat-contact-list';contacts.className='chat-contact-list';$('chat-conversations').before(contacts);contacts.append($('chat-conversations'),$('chat-new-group'));
+  const collectionFilter = window.installChatCollectionTabs(contacts, () => render());
+  const addressField = $('chat-address');
+  const normalizedAddress = value => String(value || '').replace(/[۰-۹٠-٩]/g, digit => String(digit.charCodeAt(0) - (digit >= '۰' ? '۰' : '٠').charCodeAt(0))).replace(/\s/g, '').toLowerCase();
+  let exactAddressMatch;
+  const emptySearch = document.createElement('p');
+  emptySearch.className = 'chat-search-empty';
+  emptySearch.setAttribute('role', 'status');
+  emptySearch.hidden = true;
+  contacts.append(emptySearch);
   window.overlayScroll($('chat-conversations'));window.overlayScroll($('chat-messages'));
   function loadOlderNearTop(){
     if(!selected||following||!olderAvailable||logElement.scrollTop>60||selectingText())return;
@@ -84,7 +92,7 @@ window.installMessenger = ({ api, self, internet, ensureInternet, remote, detach
   }
   async function select(id) {if(id===selected){await load(false);return;}composer?.switch(id); if(id!==selected){voice?.reset();replying=null;renderReply();}if(id.startsWith('p:')){const route=routeFor(id.slice(2));if(route&&!online(id.slice(2)))engine.connect(route).catch(()=>{});} selected = id; window.chatSelected = id; rows = [];olderAvailable=false;pendingNew.clear();readThrough=0;following=true; selectionVersion++; $('chat-search').value = ''; render(); const version=selectionVersion;await Promise.all([api.collaboration('conversation-state',{conversation:id,selected:true}),load(false)]);if(version!==selectionVersion)return;engine.catalog.lastSelected=id;await reportView();publish(); }
   async function navigate(target){
-    collectionFilter.clear();await select(target.conversation);if(selected!==target.conversation)return;
+    collectionFilter.clear();addressField.value='';render();await select(target.conversation);if(selected!==target.conversation)return;
     const version=selectionVersion;targetMessage=target.message||'';
     if(target.message){
       if(!rows.some(m=>m.id===target.message)){
@@ -187,18 +195,38 @@ window.installMessenger = ({ api, self, internet, ensureInternet, remote, detach
     const total=Object.entries(engine.catalog.unread||{}).filter(([id])=>!engine.catalog.muted?.[id]&&!engine.catalog.blocked?.[id.slice(2)]).reduce((n,[,v])=>n+v,0);$('chat-total-unread').textContent=total>99?'99+':String(total);$('chat-total-unread').hidden=!total;
     person(own,self);statusChoice.value=self.status||'available';for(const option of statusChoice.options)option.textContent=option.dataset.symbol+' '+tr(option.dataset.label);
     const list = $('chat-conversations');
-    const items = [...engine.catalog.contacts.map(c => ({ id: `p:${c.deviceId}`, avatar:c.avatar,preview:c.preview,name:displayName(c),detail: c.route?.address || c.deviceId.slice(0, 8), category:c.category||engine.catalog.collections?.['p:'+c.deviceId]||'', status: online(c.deviceId) ? c.status || 'available' : discovery.peers.some(p => p.deviceId === c.deviceId) ? 'On LAN' : 'Offline' })), ...engine.catalog.groups.map(g => ({ id: `g:${g.id}`, avatar:g.avatar,preview:g.background,name: g.name,category:engine.catalog.collections?.['g:'+g.id]||'',detail:g.description, status: 'Group' }))];
+    const items = [
+      ...engine.catalog.contacts.map(c => ({ id: `p:${c.deviceId}`, avatar:c.avatar, preview:c.preview, name:displayName(c), originalName:c.name, detail:c.route?.address || c.deviceId.slice(0, 8), category:c.category||engine.catalog.collections?.['p:'+c.deviceId]||'' })),
+      ...engine.catalog.groups.map(g => ({ id: `g:${g.id}`, avatar:g.avatar, preview:g.background, name:g.name, category:engine.catalog.collections?.['g:'+g.id]||'', detail:g.description }))
+    ];
+    const summaries = new Map((engine.catalog.conversations || []).map(summary => [summary.id, summary]));
+    for (const item of items) item.messageCount = summaries.get(item.id)?.messageCount || 0;
     collectionFilter.sync(items);
-    const summaries=new Map((engine.catalog.conversations||[]).map(c=>[c.id,c.last]));const last=new Map([...summaries].map(([id,row])=>[id,row?.receivedAt||0]));
+    const last = id => summaries.get(id)?.last?.receivedAt || 0;
     const pinRank=new Map((engine.catalog.pinOrder||[]).map((id,index)=>[id,index]));
-    items.sort((a,b)=>Number(!!engine.catalog.pins?.[b.id])-Number(!!engine.catalog.pins?.[a.id])||(engine.catalog.pins?.[a.id]&&engine.catalog.pins?.[b.id]?(pinRank.get(a.id)??Number.MAX_SAFE_INTEGER)-(pinRank.get(b.id)??Number.MAX_SAFE_INTEGER):0)||(last.get(b.id)||0)-(last.get(a.id)||0));
-    const visibleItems=items.filter(item=>collectionFilter.accept(item));
+    items.sort((a,b)=>Number(!!engine.catalog.pins?.[b.id])-Number(!!engine.catalog.pins?.[a.id])||(engine.catalog.pins?.[a.id]&&engine.catalog.pins?.[b.id]?(pinRank.get(a.id)??Number.MAX_SAFE_INTEGER)-(pinRank.get(b.id)??Number.MAX_SAFE_INTEGER):0)||last(b.id)-last(a.id));
+    const query = addressField.value.trim().toLocaleLowerCase(), addressQuery = normalizedAddress(query);
+    const nearby = query ? new Map(discovery.peers.map(peer => [peer.deviceId, peer.endpoints])) : null;
+    exactAddressMatch = undefined;
+    const visibleItems = items.filter(item => {
+      if (!collectionFilter.accept(item)) return false;
+      if (!query) return true;
+      const nameMatches = [item.name, item.originalName].some(name => name?.toLocaleLowerCase().includes(query));
+      if (!item.id.startsWith('p:')) return nameMatches;
+      const id = item.id.slice(2);
+      const addresses = [id, item.detail, ...(nearby.get(id) || [])].map(normalizedAddress);
+      if (!exactAddressMatch && addresses.includes(addressQuery)) exactAddressMatch = item.id;
+      return nameMatches || addresses.some(value => value.includes(addressQuery));
+    });
+    emptySearch.hidden = !query || visibleItems.length > 0;
+    const emptyText = emptySearch.hidden ? '' : tr('No matching chats');
+    if (emptySearch.textContent !== emptyText) emptySearch.textContent = emptyText;
     const existing=new Map([...list.children].map(row=>[row.dataset.conversation,row]));
     for (let index=0;index<visibleItems.length;index++) {
       const item=visibleItems[index];let row=existing.get(item.id);existing.delete(item.id);
       if(!row){row=document.createElement('div');row.className='chat-contact-row';row.dataset.conversation=item.id;const b=document.createElement('button');b.className='chat-conversation';b.type='button';const image=avatar({...contact(item.id.slice(2)),deviceId:item.id.slice(2),avatar:item.avatar},item.id.startsWith('g:'));b.append(image,document.createElement('b'),document.createElement('small'));const stamp=document.createElement('time');stamp.className='chat-last-time';const version=document.createElement('small');version.className='computer-version';b.append(stamp,version);b.onclick=run(()=>selected===item.id?undefined:select(item.id));const pin=button('Pin chat',async()=>{await api.collaboration('conversation-state',{conversation:item.id,pinned:!engine.catalog.pins?.[item.id]});await engine.refresh();},'pin');pin.classList.add('chat-pin');const info=button('System details',()=>computerDetails.show(contact(item.id.slice(2))),'info');info.classList.add('chat-computer-info');info.hidden=item.id.startsWith('g:');row.append(b,pin,info);}
       const b=row.querySelector('.chat-conversation'),name=b.querySelector('b'),detail=b.querySelector('small'),image=b.querySelector('.profile-avatar'),pin=row.querySelector('.chat-pin');
-      b.setAttribute('aria-pressed',String(item.id===selected));name.replaceChildren();const title=document.createElement('span');title.className='conversation-name';title.textContent=item.name;name.append(title);const reactions=Object.values(engine.catalog.unseenReactions||{}).filter(r=>r.conversation===item.id);if(reactions.length){const badge=document.createElement('span');badge.className='reaction-unseen';badge.textContent=[...new Set(reactions.map(r=>r.emoji))].join('');badge.title=tr('New reactions');name.append(badge);}if(engine.catalog.muted?.[item.id]){const muted=document.createElement('span');muted.className='mi notifications_off conversation-muted';muted.title=tr('Notifications muted');muted.setAttribute('aria-label',muted.title);name.append(muted);}const count=engine.catalog.unread?.[item.id]||0;row.classList.toggle('has-unread',count>0);if(count){const badge=document.createElement('span');badge.className='unread-badge'+(engine.catalog.muted?.[item.id]||engine.catalog.blocked?.[item.id.slice(2)]?' muted-unread':'');badge.textContent=count>99?'99+':String(count);name.append(badge);}const summary=summaries.get(item.id);detail.className='chat-last-message';detail.setAttribute('translate','no');detail.textContent=summary?((summary.sender===self.deviceId?tr('You')+': ':'')+summary.text.replace(/\s+/g,' ').slice(0,120)):item.detail||'';detail.title=detail.textContent;const stamp=b.querySelector('time');stamp.textContent=summary?new Intl.DateTimeFormat(window.i18n.language==='fa'?'fa-IR':'en',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(summary.at)):'';stamp.dateTime=summary?new Date(summary.at).toISOString():'';image.onclick=event=>{event.stopPropagation();const peer=contact(item.id.slice(2));if(peer)social?.showProfile(peer);};const src=item.avatar||'assets/person.svg';if(image.getAttribute('src')!==src)image.src=src;
+      b.setAttribute('aria-pressed',String(item.id===selected));name.replaceChildren();const title=document.createElement('span');title.className='conversation-name';title.textContent=item.name;name.append(title);const reactions=Object.values(engine.catalog.unseenReactions||{}).filter(r=>r.conversation===item.id);if(reactions.length){const badge=document.createElement('span');badge.className='reaction-unseen';badge.textContent=[...new Set(reactions.map(r=>r.emoji))].join('');badge.title=tr('New reactions');name.append(badge);}if(engine.catalog.muted?.[item.id]){const muted=document.createElement('span');muted.className='mi notifications_off conversation-muted';muted.title=tr('Notifications muted');muted.setAttribute('aria-label',muted.title);name.append(muted);}const count=engine.catalog.unread?.[item.id]||0;row.classList.toggle('has-unread',count>0);if(count){const badge=document.createElement('span');badge.className='unread-badge'+(engine.catalog.muted?.[item.id]||engine.catalog.blocked?.[item.id.slice(2)]?' muted-unread':'');badge.textContent=count>99?'99+':String(count);name.append(badge);}const summary=summaries.get(item.id)?.last;detail.className='chat-last-message';detail.setAttribute('translate','no');detail.textContent=summary?((summary.sender===self.deviceId?tr('You')+': ':'')+summary.text.replace(/\s+/g,' ').slice(0,120)):item.detail||'';detail.title=detail.textContent;const stamp=b.querySelector('time');stamp.textContent=summary?new Intl.DateTimeFormat(window.i18n.language==='fa'?'fa-IR':'en',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(summary.at)):'';stamp.dateTime=summary?new Date(summary.at).toISOString():'';image.onclick=event=>{event.stopPropagation();const peer=contact(item.id.slice(2));if(peer)social?.showProfile(peer);};const src=item.avatar||'assets/person.svg';if(image.getAttribute('src')!==src)image.src=src;
       b.querySelector('.computer-version').hidden=true;b.querySelector('.computer-version').textContent='';
       if(!item.id.startsWith('g:')){let dot=b.querySelector('.presence-dot');if(!dot){dot=document.createElement('span');b.querySelector('.avatar-wrap').append(dot);}dot.className='presence-dot presence-'+(online(item.id.slice(2))?(contact(item.id.slice(2))?.status||'available'):discovery.peers.some(p=>p.deviceId===item.id.slice(2))?'available':'offline');}
       let preview=b.querySelector('.desktop-preview');b.classList.add('computer-preview');if(item.preview){if(!preview){preview=document.createElement('img');preview.className='desktop-preview';preview.alt='';preview.draggable=false;b.prepend(preview);}if(preview.getAttribute('src')!==item.preview)preview.src=item.preview;}else preview?.remove();
@@ -247,7 +275,25 @@ window.installMessenger = ({ api, self, internet, ensureInternet, remote, detach
   $('open-messenger').onclick = open;
   $('refresh-discovery').onclick = run(async () => {renderDiscovery(await api.discovery());window.refreshFeedback($('network-list'));});
   api.onDiscovery(renderDiscovery);
-  $('chat-connect-form').onsubmit = run(async () => { const address = $('chat-address').value.trim(); await start({ type: address.includes('.') || address.includes(':') ? 'lan' : 'id', address }); });
+  addressField.oninput = () => render();
+  $('chat-connect-form').onsubmit = run(async () => {
+    const address = normalizedAddress(addressField.value);
+    if (!address || addressField.disabled) return;
+    const firstMatch = $('chat-conversations').firstElementChild?.dataset.conversation;
+    const isId = /^\d{9}$/.test(address);
+    const isLan = /^(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?$/.test(address);
+    const match = exactAddressMatch || (!isId && !isLan && firstMatch);
+    if (match) {
+      await select(match);
+      $('chat-text').focus();
+    } else if (isId || isLan || /^[\d.]+(?::\d{1,5})?$/.test(address) && /[.:]/.test(address)) {
+      if (await start({ type: isId ? 'id' : 'lan', address })) {
+        addressField.value = '';
+        collectionFilter.clear();
+        render();
+      }
+    }
+  });
   $('chat-search').oninput = () => { olderAvailable=false;clearTimeout(searchTimer); searchTimer = setTimeout(() => { rows = []; selectionVersion++; load(false).catch(error); }, 200); };
   $('chat-compose').onsubmit = run(async () => {
     if(submitting||busy)return;

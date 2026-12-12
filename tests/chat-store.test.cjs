@@ -176,15 +176,18 @@ test('encrypted history survives restart, deduplicates delivery, paginates witho
   store.delivered(message.id, peer); assert.equal(store.pending(peer).length, 124);
   assert.equal(fs.readFileSync(options.file).includes(Buffer.from('پیام')), false);
   const reopened = new ChatStore(options); assert.equal(reopened.pending(peer).length, 124); assert.equal(reopened.history({ conversation: `p:${peer}`, search: '124' })[0].status, 'delivered');
+  assert.equal(reopened.list().conversations.find(summary => summary.id === `p:${peer}`).messageCount, 125);
 });
 
 test('deletion erases file-message references without deleting the file and hides legacy deletion placeholders',t=>{
  const{store,options,self,peer}=fixture(t),conversation=`p:${peer}`,id=crypto.randomUUID(),file=path.join(path.dirname(options.file),'received.txt');fs.writeFileSync(file,'retain download');
  store.append({id,conversation,sender:self,name:'Me',kind:'file',text:'received.txt'},true);const attachment=store.attachment(conversation,id,[file]);
+ assert.equal(store.list().conversations.find(summary => summary.id === conversation).messageCount, 1);
  store.mutate({id:crypto.randomUUID(),message:id,conversation,sender:self,removed:true,revision:1,pending:[peer]},true);
  assert.equal(store.load().messages.length,0);assert.equal(Object.keys(store.load().attachments).length,0);assert.throws(()=>store.files(attachment),/unavailable/);assert.equal(fs.readFileSync(file,'utf8'),'retain download');
  store.change(data=>data.messages.push({id:crypto.randomUUID(),conversation,sender:peer,name:'Peer',kind:'text',text:'',deleted:true,receivedAt:Date.now(),pending:[]}));
  const reopened=new ChatStore(options);assert.equal(reopened.history({conversation}).length,0);assert.equal(reopened.load().messages.length,0);
+ assert.equal(reopened.list().conversations.some(summary => summary.id === conversation && summary.messageCount > 0), false);
 });
 test('group owner keeps an offline relay queue and corrupt history is retained instead of overwritten', t => {
   const { store, options, self, peer, other } = fixture(t);

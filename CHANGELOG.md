@@ -13,6 +13,16 @@ extracts the matching section and rejects missing or incomplete release notes.
 
 ### Fixed
 
+## 0.35.19 — 2026-12-12
+
+### Added
+
+- Search the chat list by name, ID, or IP in the existing address field. Press Enter to open a matching chat or connect to a new address.
+
+### Changed
+
+- Replace the collection menu in Messages with horizontally scrollable tabs. Each tab with messages shows the total number of messages in its collection, including read and sent messages.
+
 ## 0.35.18 — 2026-11-08
 
 ### Changed
