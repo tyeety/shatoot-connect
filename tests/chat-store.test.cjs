@@ -15,6 +15,48 @@ function fixture(t) {
   const store = new ChatStore(options); store.contact({ deviceId: peer, name: 'همکار' }, { type: 'lan', address: '192.168.1.10:8788' }); return { store, options, self, peer, other };
 }
 
+test('Saved Messages persist without a contact, unread counts, network recipients, or delivery queues', t => {
+  const { store, options, self, peer } = fixture(t);
+  const conversation = 'p:' + self;
+  const note = { id: crypto.randomUUID(), conversation, sender: self, name: 'Me', kind: 'text', text: 'Private note', pending: [peer] };
+  assert.throws(() => store.append({ ...note, sender: peer }), /Unknown conversation/);
+  const { message } = store.append(note, true);
+  assert.deepEqual(message.pending, []);
+  assert.deepEqual(message.recipients, []);
+  assert.equal(message.status, 'sent');
+  store.conversationState(conversation, { selected: true });
+  const change = store.mutate({ id: crypto.randomUUID(), message: note.id, conversation, sender: self, removed: false, revision: 1, text: 'Edited note', pending: [peer] }, true).mutation;
+  assert.deepEqual(change.pending, []);
+  const reaction = store.react({ id: crypto.randomUUID(), message: note.id, conversation, sender: self, emoji: '👍', pending: [peer] }, true).reaction;
+  assert.deepEqual(reaction.pending, []);
+  const scheduled = store.schedule({ conversation, text: 'Scheduled note', sendAt: Date.now() + 10000 });
+  assert.deepEqual(store.dispatchDue('Me', scheduled.sendAt)[0].pending, []);
+  const file = path.join(path.dirname(options.file), 'Saved.txt');
+  fs.writeFileSync(file, 'local attachment');
+  const attachment = { ...note, id: crypto.randomUUID(), kind: 'file', text: 'Saved.txt' };
+  assert.throws(() => store.append(attachment, true), /Invalid received attachment/);
+  store.append(attachment, true, [file]);
+  const reopened = new ChatStore(options);
+  const rows = reopened.history({ conversation });
+  assert.ok(rows.some(row => row.text === 'Edited note' && row.reactions[self]?.emoji === '👍'));
+  assert.deepEqual(reopened.files(rows.find(row => row.id === attachment.id).attachment), [file]);
+  assert.equal(reopened.list().lastSelected, conversation);
+  assert.equal(reopened.unread()[conversation], undefined);
+  assert.deepEqual(reopened.pending(peer), []);
+});
+
+test('a late delivery does not replace the newest dated message in a pinned chat', t => {
+  const { store, peer } = fixture(t);
+  const conversation = 'p:' + peer;
+  const incoming = { conversation, sender: peer, name: 'Peer', kind: 'text' };
+  store.append({ ...incoming, id: crypto.randomUUID(), text: 'Recent' });
+  store.conversationState(conversation, { pinned: true });
+  store.append({ ...incoming, id: crypto.randomUUID(), text: 'Delayed', ageMs: 120000 });
+  assert.equal(store.list().conversations[0].last.text, 'Recent');
+  store.conversationState(conversation, { pinned: false });
+  assert.equal(store.list().conversations[0].last.text, 'Delayed');
+});
+
 test('notification read action batches receipts and leaves later messages and other chats unread',t=>{
  const {store,options,peer,other}=fixture(t),conversation='p:'+peer;store.contact({deviceId:other,name:'Other'},{});let target;
  for(let n=0;n<105;n++)target=store.append({id:crypto.randomUUID(),sender:peer,name:'Peer',conversation,kind:'text',text:'fixture',at:Date.now()}).message;

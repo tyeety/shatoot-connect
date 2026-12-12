@@ -238,10 +238,15 @@
       }
       throw new Error('Unknown chat request.');
     }
+    pendingFor(conversation) {
+      if (conversation === `p:${this.self.deviceId}`) return [];
+      const group = conversation.startsWith('g:') && this.group(conversation.slice(2));
+      if (!group) return [conversation.slice(2)];
+      return group.owner === this.self.deviceId ? group.members.map(member => member.deviceId).filter(id => id !== this.self.deviceId) : [group.owner];
+    }
     async send(conversation, text, options={}) {
       await this.ready; if (typeof text !== 'string' || !text.trim() || text.length > 8000) throw new Error('Enter a message of up to 8000 characters.');
-      const group = conversation.startsWith('g:') && this.group(conversation.slice(2));
-      const pending = group ? (group.owner === this.self.deviceId ? group.members.map(m => m.deviceId).filter(id => id !== this.self.deviceId) : [group.owner]) : [conversation.slice(2)];
+      const pending = this.pendingFor(conversation);
       const message = { id: crypto.randomUUID(), conversation, sender: this.self.deviceId, name: this.self.name, kind: 'text', text: text.trim(),replyTo:options.replyTo,forwardedFrom:options.forwardedFrom,at: Date.now(), pending };
       Object.assign(message,(await this.api.collaboration('append', { message, outgoing: true })).message);
       for(const id of pending)this.ensurePeer(id).then(s=>this.flushMessages(s)).catch(async error=>{if(!/offline/i.test(error.message)){await this.api.collaboration('failed',{id:message.id,peer:id});this.refreshSoon();}});
@@ -261,7 +266,7 @@
     async cancelScheduled(id){await this.api.collaboration('cancel-scheduled',{id});await this.refresh();}
     async react(conversation,message,emoji){
       await this.ready;
-      const group=conversation.startsWith('g:')&&this.group(conversation.slice(2)),pending=group?(group.owner===this.self.deviceId?group.members.map(m=>m.deviceId).filter(id=>id!==this.self.deviceId):[group.owner]):[conversation.slice(2)];
+      const pending=this.pendingFor(conversation);
       const reaction={id:crypto.randomUUID(),message,conversation,sender:this.self.deviceId,emoji,pending};
       const result=await this.api.collaboration('react',{reaction,outgoing:true});
       if(result.reaction)this.notify({reaction:result.reaction});
@@ -290,7 +295,7 @@
       await this.ready;const rows=await this.api.collaboration('history',{conversation,limit:100,search:''});let row=rows.find(m=>m.id===id);
       if(!row)row=await this.api.collaboration('message',{conversation,id});
       if(!row||row.sender!==this.self.deviceId||row.deleted||(!removed&&!['text','file'].includes(row.kind)))throw new Error('Only the sender can change this message.');
-      const group=conversation.startsWith('g:')&&this.group(conversation.slice(2)),pending=group?(group.owner===this.self.deviceId?group.members.map(m=>m.deviceId).filter(id=>id!==this.self.deviceId):[group.owner]):[conversation.slice(2)];
+      const pending=this.pendingFor(conversation);
       const mutation={id:crypto.randomUUID(),message:id,conversation,sender:this.self.deviceId,kind:'text',removed,text:removed?'':text,revision:(row.revision||0)+1,at:Date.now(),pending};
       await this.api.collaboration('mutate',{mutation,outgoing:true});await this.refresh();for(const id of pending)this.ensurePeer(id).then(s=>this.flush(s)).catch(()=>{});return mutation;
     }
@@ -356,8 +361,15 @@
       const operation = this.fileQueue.then(() => this.sendSelectedFiles(conversation, selection, value,options)); this.fileQueue = operation.catch(() => {}); return operation;
     }
     async sendSelectedFiles(conversation, selection = 'pick', value,options={}) {
+      if (conversation === `p:${this.self.deviceId}`) {
+        await this.ready;
+        const message = { id: crypto.randomUUID(), conversation, sender: this.self.deviceId, name: this.self.name, kind: 'file', text: options.text, replyTo: options.replyTo, forwardedFrom: options.forwardedFrom, at: Date.now() };
+        const result = await this.api.collaboration('save-attachments', { message, selection, input: value });
+        if (result) await this.refresh();
+        return result;
+      }
       const group = conversation.startsWith('g:') && this.group(conversation.slice(2));
-      const ids = group ? (group.owner === this.self.deviceId ? group.members.map(m => m.deviceId).filter(id => id !== this.self.deviceId) : [group.owner]) : [conversation.slice(2)];
+      const ids = this.pendingFor(conversation);
       const attempts=ids.map(id=>this.ensurePeer(id));for(const attempt of attempts)attempt.catch(()=>{});if(!ids.some(id=>this.peer(id)))await Promise.any(attempts);
       const targets = ids.map(id => this.peer(id)).filter(Boolean);
       const first = targets[0]; if (!first) throw new Error('Connect to a contact first.');

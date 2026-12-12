@@ -13,6 +13,16 @@ extracts the matching section and rejects missing or incomplete release notes.
 
 ### Fixed
 
+## 0.35.21 — 2026-12-12
+
+### Added
+
+- Keep Saved Messages above every chat, including when a collection or search is active. Save notes, forwarded messages, files and voice clips locally without connecting to a peer.
+
+### Changed
+
+- Sort pinned chats by their latest message date, newest first. Pinned chats stay above unpinned chats.
+
 ## 0.35.20 — 2026-12-12
 
 ### Changed

@@ -64,35 +64,46 @@ class ChatStore {
     if(value.description!==undefined&&(typeof value.description!=='string'||value.description.length>500))throw new Error('Group description is too long.');
     return this.change(data => { const old=data.groups[value.id];if(old&&old.owner!==value.owner)throw new Error('The group owner cannot change.');if(old&&(old.revision||0)>(value.revision||0))return old;return data.groups[value.id] = { id: value.id, name: value.name.trim(), owner: value.owner, members,description:value.description||'',avatar:require('../shared/profile.cjs').profile(value).avatar,background:typeof value.background==='string'&&value.background.length<=300000&&/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(value.background)?value.background:'',revision:Number.isSafeInteger(value.revision)&&value.revision>=0?value.revision:0 }; });
   }
-  append(value, outgoing = false) {
+  append(value, outgoing = false, savedFiles) {
     const data = this.load();
     if(!outgoing&&this.isBlocked(value?.sender))throw new Error('Contact is blocked.');
     if (!value || !UUID.test(value.id) || !UUID.test(value.sender) || !/^[pg]:[a-f0-9-]{36}$/i.test(value.conversation) || typeof value.name !== 'string' || value.name.length > 60 || !['text', 'file'].includes(value.kind) || typeof value.text !== 'string' || !value.text.trim() || value.text.length > 8000 || (outgoing && value.sender !== this.self)) throw new Error('Invalid chat message.');
-    const key = value.conversation.slice(2);
-    if ((value.conversation.startsWith('p:') && !data.contacts[key]) || (value.conversation.startsWith('g:') && !data.groups[key])) throw new Error('Unknown conversation.');
+    const key = value.conversation.slice(2), saved = value.conversation === `p:${this.self}`;
+    if (saved ? !outgoing : value.conversation.startsWith('p:') ? !data.contacts[key] : !data.groups[key]) throw new Error('Unknown conversation.');
+    if (saved && value.kind === 'file' && !savedFiles?.length) throw new Error('Invalid received attachment.');
     const existing = data.messages.find(m => m.id === value.id && m.conversation === value.conversation); if (existing) return { message: existing, duplicate: true };
     const relay = value.conversation.startsWith('g:') && data.groups[key]?.owner === this.self;
-    const pending = outgoing || relay ? [...new Set((value.pending || []).filter(id => UUID.test(id) && id !== this.self && (!relay || data.groups[key].members.some(m => m.deviceId === id))))] : [];
+    const pending = !saved && (outgoing || relay) ? [...new Set((value.pending || []).filter(id => UUID.test(id) && id !== this.self && (!relay || data.groups[key].members.some(m => m.deviceId === id))))] : [];
     const now=Date.now(),age=!outgoing&&Number.isSafeInteger(value.ageMs)&&value.ageMs>=0?Math.min(value.ageMs,366*86400000):null;
     const message = { id: value.id, conversation: value.conversation, sender: value.sender, name: value.name, kind: value.kind, text: value.text, at: age!==null?now-age:outgoing&&Number.isSafeInteger(value.at)&&Math.abs(now-value.at)<365*86400000?value.at:now, receivedAt: Math.max(now, (data.messages.at(-1)?.receivedAt || 0) + 1), status: outgoing ? (pending.length ? 'queued' : 'sent') : 'received', pending };
     const parent=outgoing?data.messages.findLast(m=>m.conversation===value.conversation&&!m.deleted)?.id:value.causalAfter;if(UUID.test(parent||'')&&parent!==message.id)message.causalAfter=parent;
     message.originAgeMs=outgoing?Math.max(0,now-message.at):age??0;message.ageReceivedAt=now;
         for(const key of ['replyTo','forwardedFrom']){const ref=require('../shared/chat-reference.cjs').reference(value[key]);if(ref)message[key]=ref;}
-    message.recipients=outgoing?(value.conversation.startsWith('g:')?data.groups[key].members.map(m=>m.deviceId).filter(id=>id!==this.self):[key]):[];
-    return this.change(d => { const change=(d.mutations||[]).find(c=>c.message===message.id&&c.conversation===message.conversation&&c.sender===message.sender);if(change&&(change.removed||message.kind==='text'))this.applyMutation(message,change);if(!message.deleted){for(const reaction of d.reactionChanges||[])if(reaction.message===message.id&&reaction.conversation===message.conversation){message.reactions||={};message.reactions[reaction.sender]={emoji:reaction.emoji,revision:reaction.revision};}d.messages.push(message);if(!outgoing)this.queueReceipt(d,message,'delivered');} return { message, duplicate: false }; });
+    message.recipients=outgoing&&!saved?(value.conversation.startsWith('g:')?data.groups[key].members.map(m=>m.deviceId).filter(id=>id!==this.self):[key]):[];
+    return this.change(d => {
+      const change=(d.mutations||[]).find(c=>c.message===message.id&&c.conversation===message.conversation&&c.sender===message.sender);
+      if(change&&(change.removed||message.kind==='text'))this.applyMutation(message,change);
+      if(!message.deleted){
+        for(const reaction of d.reactionChanges||[])if(reaction.message===message.id&&reaction.conversation===message.conversation){message.reactions||={};message.reactions[reaction.sender]={emoji:reaction.emoji,revision:reaction.revision};}
+        d.messages.push(message);
+        if(saved&&value.kind==='file')d.attachments[crypto.randomUUID()]={conversation:message.conversation,message:message.id,files:savedFiles};
+        if(!outgoing)this.queueReceipt(d,message,'delivered');
+      }
+      return { message, duplicate: false };
+    });
   }
   eraseMessage(data,conversation,id){if(data.messagePins?.[conversation]===id)delete data.messagePins[conversation];for(const [key,value]of Object.entries(data.unseenReactions||{}))if(value.message===id&&value.conversation===conversation)delete data.unseenReactions[key];data.messages=data.messages.filter(m=>m.conversation!==conversation||m.id!==id);for(const [token,attachment]of Object.entries(data.attachments))if(attachment.conversation===conversation&&attachment.message===id)delete data.attachments[token];for(const [key,receipt]of Object.entries(data.receipts||{}))if(receipt.conversation===conversation&&receipt.message===id)delete data.receipts[key];}
   applyMutation(message,change){message.revision=change.revision;message.editedAt=change.at;message.deleted=change.removed;message.text=change.removed?'':change.text;}
   mutate(value,outgoing=false){
     if(!outgoing&&this.isBlocked(value?.sender))throw new Error('Contact is blocked.');
     const data=this.load();if(!value||!UUID.test(value.id)||!UUID.test(value.message)||!UUID.test(value.sender)||!/^([pg]):[a-f0-9-]{36}$/i.test(value.conversation)||typeof value.removed!=='boolean'||!Number.isSafeInteger(value.revision)||value.revision<1||value.revision>1000000000||(!value.removed&&(typeof value.text!=='string'||!value.text.trim()||value.text.length>8000))||(outgoing&&value.sender!==this.self))throw new Error('Invalid message change.');
-    const key=value.conversation.slice(2),group=value.conversation.startsWith('g:')&&data.groups[key];
-    if(group?!group.members.some(m=>m.deviceId===value.sender):!data.contacts[key]||(!outgoing&&key!==value.sender))throw new Error('Invalid message author.');
+    const key=value.conversation.slice(2),group=value.conversation.startsWith('g:')&&data.groups[key],saved=value.conversation===`p:${this.self}`;
+    if(saved?!outgoing:group?!group.members.some(m=>m.deviceId===value.sender):!data.contacts[key]||(!outgoing&&key!==value.sender))throw new Error('Invalid message author.');
     const message=data.messages.find(m=>m.id===value.message&&m.conversation===value.conversation),previous=(data.mutations||[]).find(c=>c.message===value.message&&c.conversation===value.conversation);
     if((previous&&previous.sender!==value.sender)||((message?.deleted||previous?.removed)&&!value.removed))throw new Error('This message cannot be changed.');
     if((outgoing&&!message)||(message&&(message.sender!==value.sender||(!value.removed&&!['text','file'].includes(message.kind)))))throw new Error('Only the sender can change this message.');
     if((message?.revision||previous?.revision||0)>=value.revision)return {duplicate:true,mutation:previous};
-    const pending=outgoing||group?.owner===this.self?[...new Set((value.pending||[]).filter(id=>UUID.test(id)&&id!==this.self&&(!group||group.members.some(m=>m.deviceId===id))))]:[];
+    const pending=!saved&&(outgoing||group?.owner===this.self)?[...new Set((value.pending||[]).filter(id=>UUID.test(id)&&id!==this.self&&(!group||group.members.some(m=>m.deviceId===id))))]:[];
     const mutation={id:value.id,message:value.message,conversation:value.conversation,sender:value.sender,removed:value.removed,text:value.removed?'':value.text.trim(),revision:value.revision,at:Number.isSafeInteger(value.at)?value.at:Date.now(),pending};
     return this.change(d=>{d.mutations=(d.mutations||[]).filter(c=>c.message!==value.message||c.conversation!==value.conversation);d.mutations.push(mutation);if(mutation.removed)this.eraseMessage(d,mutation.conversation,mutation.message);else if(message)this.applyMutation(message,mutation);return {duplicate:false,mutation};});
   }
@@ -174,9 +185,12 @@ class ChatStore {
   deleteStory(id,sender=this.self){if(!UUID.test(id)||!UUID.test(sender)||this.load().stories?.some(s=>s.id===id&&s.sender!==sender))throw new Error('Only the author can delete this story.');return this.change(d=>{d.stories=(d.stories||[]).filter(s=>s.id!==id);d.storyEvents=(d.storyEvents||[]).filter(e=>e.story!==id);d.storyDeletes=(d.storyDeletes||[]).filter(s=>s.at>Date.now()-86400000&&s.id!==id);d.storyDeletes.push({id,sender,at:Date.now()});});}
   list() {
     const data = this.load(), conversations = new Map();
+    this.repairMessageTimes();
     for (const message of data.messages) {
       if (!conversations.has(message.conversation)) conversations.set(message.conversation, { id: message.conversation });
-      if (!message.deleted) conversations.get(message.conversation).last = message;
+      if (message.deleted) continue;
+      const summary = conversations.get(message.conversation);
+      if (!data.pins?.[message.conversation] || !summary.last || message.at >= summary.last.at) summary.last = message;
     }
     return {collections:{...data.collections},storyEvents:(data.storyEvents||[]).filter(e=>data.stories?.some(s=>s.id===e.story&&s.expiresAt>Date.now())).map(e=>({...e,pending:undefined})),storySeen:{...data.storySeen},blocked:{...data.blocked},emojiUsage:{...data.emojiUsage},storyDeletes:(data.storyDeletes||[]).filter(s=>s.at>Date.now()-86400000),stories:(data.stories||[]).filter(s=>s.expiresAt>Date.now()&&!this.isBlocked(s.sender)),messagePins:{...data.messagePins},unseenReactions:{...data.unseenReactions},scheduled:[...(data.scheduled||[])],filePolicies: {...data.filePolicies}, muted:{...data.muted}, pins:{...data.pins},pinOrder:[...(data.pinOrder||[])],lastSelected:data.lastSelected||'', unread:this.unread(), contacts: Object.values(data.contacts), groups: Object.values(data.groups), conversations: [...conversations.values()] };
   }
@@ -187,7 +201,7 @@ class ChatStore {
   }
   conversationState(conversation, {pinned,muted,selected,read,readThrough}={}) {
     const data=this.load();
-    if(typeof conversation!=='string'||!/^([pg]):[a-f0-9-]{36}$/i.test(conversation)||!(conversation.startsWith('p:')?data.contacts[conversation.slice(2)]:data.groups[conversation.slice(2)]))throw new Error('Unknown conversation.');
+    if(typeof conversation!=='string'||!/^([pg]):[a-f0-9-]{36}$/i.test(conversation)||!(conversation.startsWith('p:')?conversation===`p:${this.self}`||data.contacts[conversation.slice(2)]:data.groups[conversation.slice(2)]))throw new Error('Unknown conversation.');
     if(pinned!==undefined&&typeof pinned!=='boolean')throw new Error('Invalid pin setting.');
     if(muted!==undefined&&typeof muted!=='boolean')throw new Error('Invalid mute setting.');
     const latest=Math.max(0,...data.messages.filter(m=>m.conversation===conversation).map(m=>m.receivedAt)),readAt=Number.isSafeInteger(readThrough)&&readThrough>=0?Math.min(latest,readThrough):latest;if(pinned===undefined&&(muted===undefined||!!data.muted?.[conversation]===muted)&&(!selected||data.lastSelected===conversation)&&(!read||(data.readAt?.[conversation]||0)>=readAt))return;
@@ -218,7 +232,7 @@ class ChatStore {
   }
   schedule(value){
     const data=this.load(),conversation=value?.conversation,key=conversation?.slice(2);
-    if(!/^[pg]:[a-f0-9-]{36}$/i.test(conversation||'')||!(conversation.startsWith('p:')?data.contacts[key]:data.groups[key])||typeof value.text!=='string'||!value.text.trim()||value.text.length>8000||!Number.isSafeInteger(value.sendAt)||value.sendAt<=Date.now()||value.sendAt>Date.now()+366*86400000)throw new Error('Choose a future time and enter a message.');
+    if(!/^[pg]:[a-f0-9-]{36}$/i.test(conversation||'')||!(conversation.startsWith('p:')?conversation===`p:${this.self}`||data.contacts[key]:data.groups[key])||typeof value.text!=='string'||!value.text.trim()||value.text.length>8000||!Number.isSafeInteger(value.sendAt)||value.sendAt<=Date.now()||value.sendAt>Date.now()+366*86400000)throw new Error('Choose a future time and enter a message.');
     if(value.id&&!data.scheduled?.some(m=>m.id===value.id&&m.conversation===conversation))throw new Error('Scheduled message was already sent or removed.');
     if(!value.id&&(data.scheduled||[]).length>=500)throw new Error('Scheduled message limit reached.');
     const item={id:value.id||crypto.randomUUID(),conversation,text:value.text.trim(),sendAt:value.sendAt};
@@ -228,19 +242,19 @@ class ChatStore {
   cancelScheduled(id){return this.change(d=>{d.scheduled=(d.scheduled||[]).filter(m=>m.id!==id);});}
   dispatchDue(name,now=Date.now()){
     const due=(this.load().scheduled||[]).filter(m=>m.sendAt<=now);if(!due.length)return [];
-    return this.change(d=>{const messages=[];for(const item of due){const group=item.conversation.startsWith('g:')&&d.groups[item.conversation.slice(2)],recipients=group?group.members.map(m=>m.deviceId).filter(id=>id!==this.self):[item.conversation.slice(2)],pending=group&&group.owner!==this.self?[group.owner]:recipients;
+    return this.change(d=>{const messages=[];for(const item of due){const group=item.conversation.startsWith('g:')&&d.groups[item.conversation.slice(2)],recipients=group?group.members.map(m=>m.deviceId).filter(id=>id!==this.self):item.conversation===`p:${this.self}`?[]:[item.conversation.slice(2)],pending=group&&group.owner!==this.self?[group.owner]:recipients;
       if(!d.messages.some(m=>m.id===item.id&&m.conversation===item.conversation)){const message={id:item.id,conversation:item.conversation,sender:this.self,name:String(name||'').slice(0,60),kind:'text',text:item.text,at:now,originAgeMs:0,ageReceivedAt:now,causalAfter:d.messages.findLast(m=>m.conversation===item.conversation&&!m.deleted)?.id,scheduledAt:item.sendAt,receivedAt:Math.max(now,(d.messages.at(-1)?.receivedAt||0)+1),status:pending.length?'queued':'sent',pending,recipients};d.messages.push(message);messages.push(message);}
     }d.scheduled=(d.scheduled||[]).filter(m=>m.sendAt>now);return messages;});
   }
   react(value,outgoing=false){
     if(!outgoing&&this.isBlocked(value?.sender))throw new Error('Contact is blocked.');
     const data=this.load();if(outgoing&&value&&value.revision===undefined){const previous=data.reactionChanges?.find(r=>r.message===value.message&&r.conversation===value.conversation&&r.sender===value.sender);value={...value,revision:(previous?.revision||data.messages.find(m=>m.id===value.message&&m.conversation===value.conversation)?.reactions?.[this.self]?.revision||0)+1};}if(!value||!UUID.test(value.id)||!UUID.test(value.message)||!UUID.test(value.sender)||!/^([pg]):[a-f0-9-]{36}$/i.test(value.conversation)||typeof value.emoji!=='string'||value.emoji.length>64||value.emoji&&(!/\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(value.emoji)||[...new Intl.Segmenter('en',{granularity:'grapheme'}).segment(value.emoji)].length!==1)||!Number.isSafeInteger(value.revision)||value.revision<1||value.revision>1000000000||outgoing&&value.sender!==this.self)throw new Error('Invalid reaction.');
-    const group=value.conversation.startsWith('g:')&&data.groups[value.conversation.slice(2)],message=data.messages.find(m=>m.id===value.message&&m.conversation===value.conversation);
-    if(group?!group.members.some(m=>m.deviceId===value.sender):!data.contacts[value.conversation.slice(2)]||!outgoing&&value.sender!==value.conversation.slice(2))throw new Error('Invalid reaction author.');
+    const group=value.conversation.startsWith('g:')&&data.groups[value.conversation.slice(2)],message=data.messages.find(m=>m.id===value.message&&m.conversation===value.conversation),saved=value.conversation===`p:${this.self}`;
+    if(saved?!outgoing:group?!group.members.some(m=>m.deviceId===value.sender):!data.contacts[value.conversation.slice(2)]||!outgoing&&value.sender!==value.conversation.slice(2))throw new Error('Invalid reaction author.');
     if(outgoing&&!message)throw new Error('This message is unavailable.');
     if((data.mutations||[]).some(m=>m.message===value.message&&m.conversation===value.conversation&&m.removed))return {duplicate:true};
     const previous=(data.reactionChanges||[]).find(r=>r.message===value.message&&r.conversation===value.conversation&&r.sender===value.sender);if(previous&&previous.revision>=value.revision)return {duplicate:true};
-    const pending=outgoing||group?.owner===this.self?[...new Set((value.pending||[]).filter(id=>UUID.test(id)&&id!==this.self&&(!group||group.members.some(m=>m.deviceId===id))))]:[];
+    const pending=!saved&&(outgoing||group?.owner===this.self)?[...new Set((value.pending||[]).filter(id=>UUID.test(id)&&id!==this.self&&(!group||group.members.some(m=>m.deviceId===id))))]:[];
     const reaction={id:value.id,message:value.message,conversation:value.conversation,sender:value.sender,emoji:value.emoji,revision:value.revision,pending};
     return this.change(d=>{d.reactionChanges=(d.reactionChanges||[]).filter(r=>!(r.message===reaction.message&&r.conversation===reaction.conversation&&r.sender===reaction.sender));d.reactionChanges.push(reaction);if(!outgoing&&message?.sender===this.self){d.unseenReactions||={};const key=reaction.message+':'+reaction.sender;if(reaction.emoji)d.unseenReactions[key]={message:reaction.message,conversation:reaction.conversation,emoji:reaction.emoji};else delete d.unseenReactions[key];}if(message){message.reactions||={};message.reactions[reaction.sender]={emoji:reaction.emoji,revision:reaction.revision};}return {duplicate:false,reaction};});
   }

@@ -1,9 +1,16 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
 const { ChatStore } = require('./chat-store.cjs');
 const { Transfers } = require('./transfers.cjs');
 const { UUID } = require('./discovery.cjs');
+function voiceBytes(value) {
+  if(typeof value!=='string'||value.length>14*1024**2||!/^data:audio\/webm(?:;codecs=opus)?;base64,[A-Za-z0-9+/]+=*$/.test(value))throw new Error('Invalid voice message.');
+  const bytes=Buffer.from(value.slice(value.indexOf(',')+1),'base64');
+  if(bytes.length<4||bytes.length>10*1024**2||bytes.readUInt32BE(0)!==0x1a45dfa3)throw new Error('Invalid voice message.');
+  return bytes;
+}
 function installCollaboration({ systemInfo=async()=>{throw Error('System details unavailable.');},ipcMain, state, app, safeStorage, dialog, shell, smoke, settings, clipboardRead=async()=>({files:[]}), decorateComputer = peer => peer, rememberComputer = () => {}, received = () => {}, messageReceived = () => {},catalogChanged=()=>{},previewImage=async()=>'' }) {
   let previewQueue=Promise.resolve();
   function store(s) {
@@ -13,6 +20,51 @@ function installCollaboration({ systemInfo=async()=>{throw Error('System details
       decrypt: bytes => safeStorage.decryptString(bytes) });
   }
   function grant(s, id) { const value = s.chatGrants?.get(id); if (!value) throw new Error('Chat permission is required.');if(store(s).isBlocked(value.peer.deviceId))throw new Error('Contact is blocked.');return value; }
+  async function saveAttachments(s, history, { message, selection, input }) {
+    if (message?.conversation !== `p:${s.identity.deviceId}` || message.sender !== s.identity.deviceId || message.kind !== 'file' || !UUID.test(message.id)) throw new Error('Invalid chat message.');
+    const root = path.join(app.getPath('downloads'), 'ShatootConnect Saved Messages');
+    const source = new Transfers(root);
+    let entries, voice;
+    if (selection === 'voice') {
+      voice = voiceBytes(input);
+      entries = [{ name: `Voice-${randomUUID()}.webm` }];
+    } else {
+      let paths;
+      if (selection === 'sources') paths = input;
+      else if (selection === 'clipboard-sources') paths = (await clipboardRead(s)).files;
+      else if (selection === 'pick') {
+        const picked = await dialog.showOpenDialog(s.chatWindow || s.win, { properties: ['openFile', 'multiSelections'] });
+        if (picked.canceled) return;
+        paths = picked.filePaths;
+      } else throw new Error('Invalid chat file operation.');
+      if (Array.isArray(paths) && !paths.length) return;
+      if (!Array.isArray(paths) || paths.some(file => typeof file !== 'string' || !path.isAbsolute(file))) throw new Error('Invalid media.');
+      entries = await source.offer(paths);
+    }
+
+    await fs.promises.mkdir(root, { recursive: true });
+    const folder = await fs.promises.mkdtemp(path.join(root, 'Saved-'));
+    try {
+      const topLevel = new Set();
+      for (const entry of entries) {
+        const segments = entry.name.split('/'), destination = path.join(folder, ...segments);
+        topLevel.add(path.join(folder, segments[0]));
+        if (entry.directory) await fs.promises.mkdir(destination, { recursive: true });
+        else {
+          await fs.promises.mkdir(path.dirname(destination), { recursive: true });
+          if (voice) await fs.promises.writeFile(destination, voice, { flag: 'wx' });
+          else await fs.promises.copyFile(source.sources.get(entry.id).file, destination, fs.constants.COPYFILE_EXCL);
+        }
+      }
+      const text = message.text || entries.slice(0, 12).map(entry => entry.name).join('\n').slice(0, 7800) + (entries.length > 12 ? `\n+ ${entries.length - 12}` : '');
+      const result = history.append({ ...message, text }, true, [...topLevel]);
+      if (result.duplicate || result.message.deleted) await fs.promises.rm(folder, { recursive: true, force: true });
+      return result.message;
+    } catch (error) {
+      await fs.promises.rm(folder, { recursive: true, force: true }).catch(() => {});
+      throw error;
+    }
+  }
   ipcMain.handle('collaboration', async (event, op, value = {}) => {
     const s = state(event), history = store(s);
     if(op==='system-info'){const g=grant(s,value.session);if(g.infoAt&&Date.now()-g.infoAt<1000)throw Error('Please wait before refreshing system details.');g.infoAt=Date.now();return systemInfo(s.identity.deviceId);}
@@ -83,6 +135,7 @@ function installCollaboration({ systemInfo=async()=>{throw Error('System details
       finally { s.chatPrompt = false; }
     }
     if (op === 'append') { const result=history.append(value.message,value.outgoing===true);if(!value.outgoing&&!result.duplicate&&!result.message.deleted&&result.message.kind==='text')messageReceived(s,result.message);return result; }
+    if (op === 'save-attachments') return saveAttachments(s, history, value);
     if (op === 'delivered') { if (!UUID.test(value.id) || !UUID.test(value.peer)) throw new Error('Invalid receipt.'); return history.delivered(value.id, value.peer); }
     if(op==='voice-data') {
       const files=history.files(value.token);
@@ -150,9 +203,7 @@ function installCollaboration({ systemInfo=async()=>{throw Error('System details
     if(op==='clipboard-sources'){const data=await clipboardRead(s);return data.files.length?g.send.offer(data.files):[];}
     if (op === 'received-sources') return g.send.offer(history.files(value));
     if(op==='voice') {
-      if(typeof value!=='string'||value.length>14*1024**2||!/^data:audio\/webm(?:;codecs=opus)?;base64,[A-Za-z0-9+/]+=*$/.test(value))throw new Error('Invalid voice message.');
-      const bytes=Buffer.from(value.slice(value.indexOf(',')+1),'base64');
-      if(bytes.length<4||bytes.length>10*1024**2||bytes.readUInt32BE(0)!==0x1a45dfa3)throw new Error('Invalid voice message.');
+      const bytes=voiceBytes(value);
       const directory=path.join(app.getPath('userData'),'sent-voice');await fs.promises.mkdir(directory,{recursive:true});
       const file=path.join(directory,`Voice-${require('node:crypto').randomUUID()}.webm`);await fs.promises.writeFile(file,bytes,{flag:'wx'});
       try{return await g.send.offer([file]);}catch(error){await fs.promises.unlink(file).catch(()=>{});throw error;}
