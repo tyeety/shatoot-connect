@@ -134,12 +134,12 @@ module.exports=async({host,createWindow,states,notices,screen,app,log,artifacts}
   await until(()=>run(chat,"!document.querySelector('.edit-message-banner').hidden"));
   await run(chat,"document.querySelector('#chat-text').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));document.querySelector('#chat-text').value='Keep my draft';document.querySelector('#chat-text').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#chat-text').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));true");
   if(!await run(chat,"document.querySelector('.edit-message-banner').hidden&&document.querySelector('#chat-text').value==='Keep my draft'"))throw Error('ArrowUp overwrote a nonempty draft');
-  await run(chat,"document.querySelector('.rich-toolbar .code').parentElement.click();true");
   log('ArrowUp recalls the latest own message after incoming replies, saves the edit across RTC, supports Markdown source and preserves nonempty drafts');
-  await run(chat,"document.querySelector('#chat-text').value='';document.querySelector('#chat-text').dispatchEvent(new Event('input'));document.querySelector('#chat-text').focus();true");await chat.webContents.insertText('abCD');for(let n=0;n<2;n++){chat.webContents.sendInputEvent({type:'keyDown',keyCode:'Left'});chat.webContents.sendInputEvent({type:'keyUp',keyCode:'Left'});}await pause(100);await run(chat,"document.querySelector('#chat-emoji').click();true");
+  await run(chat,"(()=>{const field=document.querySelector('#chat-text');field.value='abCD';field.dispatchEvent(new Event('input',{bubbles:true}));field.focus();field.setSelectionRange(2,2);document.querySelector('#chat-emoji').click();return true})()");
   await until(()=>run(chat,"document.querySelector('#chat-emoji-dialog')?.open&&document.querySelectorAll('.emoji-category').length===10"));
   fs.writeFileSync(path.join(artifacts,'chat-emoji-picker.png'),(await chat.webContents.capturePage()).toPNG());
   await run(chat,"(()=>{const search=document.querySelector('#chat-emoji-dialog input[type=search]');search.value='😀';search.dispatchEvent(new Event('input'));[...document.querySelectorAll('.emoji-choice')].find(b=>b.textContent==='😀').click();return true})()");await until(()=>run(chat,"document.querySelector('#chat-text').value==='ab😀CD'&&!document.querySelector('#chat-emoji-dialog').open"));
+  await run(chat,"document.querySelector('.rich-toolbar .code').parentElement.click();true");
   await run(chat,"document.querySelector('#chat-text').value='Scheduled UI fixture';document.querySelector('#chat-schedule').click();true");await until(()=>run(chat,"document.querySelector('#chat-schedule-dialog')?.open"));
   if(!await run(chat,"(()=>{const date=new Date(document.querySelector('#scheduled-time').value),expected=new Date();expected.setDate(expected.getDate()+1);expected.setHours(8,0,0,0);return date.getTime()===expected.getTime()})()"))throw Error('Default scheduled time did not use the local calendar/time');
   if(!await run(chat,"![...document.querySelectorAll('#chat-schedule-dialog button')].some(b=>b.textContent.includes('Tomorrow'))"))throw Error('Removed scheduling preset is still visible');
@@ -453,7 +453,12 @@ module.exports=async({host,createWindow,states,notices,screen,app,log,artifacts}
   if(owner.chatWindow)throw Error('Mark as read opened a chat window');
   log('Notification Mark as read clears unread badges and sends real RTC seen receipts without opening chat; Hide remains separate');
   await run(viewer,`collaboration.send('p:${owner.identity.deviceId}','Reopen chat from notification').then(()=>true)`);await until(()=>[...notices.entries.values()].some(r=>r.owner===host&&r.data.detail==='Reopen chat from notification'));
-  const reopenNotice=[...notices.entries.values()].find(r=>r.owner===host&&r.data.detail==='Reopen chat from notification');await until(()=>run(reopenNotice.win,"!!document.querySelector('#notice-message')"));await run(reopenNotice.win,"document.querySelector('#notice-message').click();true");await until(()=>owner.chatWindow);
+  const reopenNotice=[...notices.entries.values()].find(r=>r.owner===host&&r.data.detail==='Reopen chat from notification');
+  await until(()=>run(reopenNotice.win,"document.body.dataset.ready==='true'"));
+  const reopenPoint=await run(reopenNotice.win,"(()=>{const r=document.querySelector('#notice-message').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()");
+  reopenNotice.win.webContents.sendInputEvent({type:'mouseDown',...reopenPoint,button:'left',clickCount:1});
+  reopenNotice.win.webContents.sendInputEvent({type:'mouseUp',...reopenPoint,button:'left',clickCount:1});
+  await until(()=>owner.chatWindow);
   await until(()=>run(owner.chatWindow,`window.shatootconnectChatReady===true&&window.chatSelected==='${conversation}'&&[...document.querySelectorAll('.message-target p')].some(e=>e.textContent==='Reopen chat from notification')`));
   log('A message notification recreated the closed chat window and navigated to the exact conversation/message');
   log('Private nicknames preserve the remote published name; cached desktop preview/avatar remain offline; narrow English/Persian chat layout and content-sized notices passed');
