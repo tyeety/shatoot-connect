@@ -222,7 +222,7 @@ window.installMessenger = ({ api, self, internet, ensureInternet, remote, detach
       if (!item.id.startsWith('p:')) return nameMatches;
       const id = item.id.slice(2);
       const addresses = [id, item.detail, ...(nearby.get(id) || [])].map(normalizedAddress);
-      if (!exactAddressMatch && addresses.includes(addressQuery)) exactAddressMatch = item.id;
+      if (!exactAddressMatch && (addresses.includes(addressQuery) || item.computerName && normalizedAddress(item.computerName) === addressQuery)) exactAddressMatch = item.id;
       return nameMatches || addresses.some(value => value.includes(addressQuery));
     });
     const savedMatches = query && [tr('Saved Messages'), 'Saved Messages'].some(name => name.toLocaleLowerCase().includes(query));
@@ -319,11 +319,13 @@ window.installMessenger = ({ api, self, internet, ensureInternet, remote, detach
     const firstMatch = $('chat-conversations').querySelector('.chat-contact-row:not(.chat-saved-row)')?.dataset.conversation;
     const isId = /^\d{9}$/.test(address);
     const isLan = /^(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?$/.test(address);
+    const isComputerName = /^[a-z0-9_.-]+(?::\d{1,5})?$/i.test(addressField.value.trim()) && /[a-z_-]/i.test(address);
+    if(isComputerName && engine.catalog.contacts.filter(peer=>peer.computerName?.toLowerCase()===address).length>1)throw Error('More than one computer uses this name. Enter its IP address.');
     const match = exactAddressMatch || (!isId && !isLan && firstMatch);
     if (match) {
       await select(match);
       $('chat-text').focus();
-    } else if (isId || isLan || /^[\d.]+(?::\d{1,5})?$/.test(address) && /[.:]/.test(address)) {
+    } else if (isId || isLan || isComputerName || /^[\d.]+(?::\d{1,5})?$/.test(address) && /[.:]/.test(address)) {
       if (await start({ type: isId ? 'id' : 'lan', address })) {
         addressField.value = '';
         collectionFilter.clear();

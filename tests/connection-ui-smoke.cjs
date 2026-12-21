@@ -97,7 +97,7 @@ module.exports=async({host,createWindow,states,app,dialog,update,log,artifacts})
   await new Promise(resolve=>launch.exitCode!==null?resolve():launch.once('exit',resolve));if(launch.exitCode!==0)throw Error('Electron update-worker launch failed');
   log('PowerShell worker started and confirmed readiness from the actual Electron main process');
   const server=new WebSocketServer({host:'127.0.0.1',port:0}),clients=new Set();
-  let greet=false,joined=false;await new Promise(r=>server.once('listening',r));server.on('connection',ws=>{clients.add(ws);ws.once('close',()=>clients.delete(ws));ws.on('message',data=>{if(JSON.parse(data).type==='join')joined=true});if(greet)ws.send(JSON.stringify({type:'ready',direct:true,service:'ShatootConnect',protocol:2}))});
+  let greet=false,joined=false,listenerId;await new Promise(r=>server.once('listening',r));server.on('connection',ws=>{clients.add(ws);ws.once('close',()=>clients.delete(ws));ws.on('message',data=>{const message=JSON.parse(data);if(message.type==='join')joined=message});if(greet)ws.send(JSON.stringify({type:'ready',direct:true,service:'ShatootConnect',protocol:2,deviceId:listenerId}))});
   const address='127.0.0.1:'+server.address().port;
   try{
     await run(`document.querySelector('#remote-id').value='${address}';document.querySelector('#remote-password').value='saved-secret';document.querySelector('#quick-save').click();true`);
@@ -138,7 +138,14 @@ module.exports=async({host,createWindow,states,app,dialog,update,log,artifacts})
       await run("document.querySelector('#cancel-connection').click();true");
       await until(()=>run("role==='idle' && !outgoingAttempt && !document.querySelector('#join').disabled"));await until(()=>clients.size===0);
     }
-    await run("onMessage({type:'accepted',control:true}).then(()=>true)");if(!await run("role==='idle' && !pc"))throw Error('Late acceptance revived a cancelled connection');greet=false;
+    await run("onMessage({type:'accepted',control:true}).then(()=>true)");if(!await run("role==='idle' && !pc"))throw Error('Late acceptance revived a cancelled connection');
+    listenerId=require('node:crypto').randomUUID();
+    mainState.discovery.ingest(Buffer.from(JSON.stringify({service:'ShatootConnect',version:1,deviceId:listenerId,computerName:'OFFICE-DESKTOP-TEST',name:'Network test desktop',port:server.address().port})), '127.0.0.1');
+    joined=false;
+    await run("document.querySelector('#remote-id').value='office-desktop-test';document.querySelector('#remote-password').value='saved-secret';document.querySelector('#join').click();true");
+    await until(()=>joined?.targetDeviceId===listenerId);
+    if(joined.password!=='saved-secret')throw Error('Connecting by computer name lost the password');
+    await run("document.querySelector('#cancel-connection').click();true");await until(()=>clients.size===0);greet=false;
     log('Actual stalled LAN connection cancels immediately, closes its transport and can be retried; chosen nickname preserves password and identity');
     await run(`document.querySelector('#server-url').value='ws://${address}';document.querySelector('#connect-server').click();true`);
     await until(()=>run("!document.querySelector('#cancel-server').hidden"));await until(()=>clients.size===1);

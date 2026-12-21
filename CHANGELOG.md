@@ -13,6 +13,12 @@ extracts the matching section and rejects missing or incomplete release notes.
 
 ### Fixed
 
+## 0.35.25 — 2026-12-21
+
+### Added
+
+- Start a LAN desktop connection or chat by entering the computer name in the address field. The app uses LAN discovery first and falls back to local name resolution.
+
 ## 0.35.24 — 2026-12-21
 
 ### Changed

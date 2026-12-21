@@ -632,7 +632,10 @@ async function joinTarget(record,retrying=false) {
   const attempt=new window.ConnectionAttempt();outgoingAttempt=attempt;role='joining';updateControls();
   joinTimer=setTimeout(()=>{if(outgoingAttempt!==attempt)return;if(remoteRetry?.established)interruptSession('Connection timed out. Check host approval and network settings.');else{stopSession(true);showRemoteLoading('Connection timed out. Check host approval and network settings.',true);status('Connection timed out. Check host approval and network settings.',true);}},60000);
   try{
-    if(retrying&&record?.deviceId)record=await attempt.wait(api.connections('target',record));
+    const enteredAddress=record?.address||$('remote-id').value;
+    if((retrying&&record?.deviceId)||/[a-z_-]/i.test(enteredAddress))record=await attempt.wait(api.connections('target',{
+      address:enteredAddress,password:record?.password??$('remote-password').value,endpoint:record?.endpoint??$('server-url').value,serverKey:record?.serverKey??$('server-key').value,deviceId:record?.deviceId,routeChanged:record?.routeChanged
+    }));
     if(record?.address){$('remote-id').value=record.address;$('remote-password').value=record.password||'';}
     if(record?.endpoint){
       if(config.internetEnabled===false){config.internetEnabled=await attempt.wait(api.internetEnabled(true));$('internet-enabled').checked=true;}

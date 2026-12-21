@@ -63,10 +63,12 @@
     cancelPending(){for(const attempt of this.connectAttempts)attempt.cancel();for(const s of [...this.sessions.values()])if(s.outgoingAttempt&&s.channel?.readyState!=='open')this.close(s,'Connection cancelled.');}
     async connectDestination(destination,attempt) {
       await attempt.wait(this.ready);
+      const named = destination.type==='lan' && /[a-z_-]/i.test(destination.address) && await attempt.wait(this.api.connections('lan-name',destination.address));
+      if (named) destination={...destination,...named};
       let addressKey=String(destination.address||'').replace(/\s/g,'').toLowerCase();
       const endpoint=destination.endpoint||this.internet().endpoint;
       if(!destination.deviceId){const known=this.catalog.contacts.find(c=>c.route?.type===destination.type&&String(c.route.address||'').replace(/\s/g,'').toLowerCase()===addressKey&&(destination.type!=='id'||c.route.endpoint===endpoint));if(known)destination={...destination,deviceId:known.deviceId,name:known.name};}
-      const currentAddress = destination.type==='lan' && this.nearby?.find(peer=>peer.deviceId===destination.deviceId)?.endpoints[0];
+      const currentAddress = named?.address || (destination.type==='lan' && this.nearby?.find(peer=>peer.deviceId===destination.deviceId)?.endpoints[0]);
       if(currentAddress){destination={...destination,address:currentAddress};addressKey=currentAddress.toLowerCase();}
       const sameRoute=[...this.sessions.values()].find(s=>!s.closed&&(!destination.deviceId||s.peer?.deviceId===destination.deviceId)&&s.route.type===destination.type&&(destination.type!=='id'||s.route.endpoint===endpoint)&&(String(s.route.address||s.peer?.id||'').replace(/\s/g,'').toLowerCase()===addressKey));
       if(sameRoute)return attempt.wait(sameRoute.promise);

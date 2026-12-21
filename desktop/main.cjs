@@ -333,17 +333,26 @@ function openChat(s,target) {
 ipcMain.handle('chat-target',e=>{const s=state(e);if(s.chatWindow?.webContents!==e.sender&&!(workspaceRoot===s.win&&s.win.webContents===e.sender))throw new Error('Invalid chat target request.');const target=s.chatTarget;s.chatTarget=null;return target;});
 function openUpdateSettings(s){showMain(s);s.win.webContents.send('settings-open','updates');}
 ipcMain.handle('chat-open', (e,deviceId) => {const s=state(e),owner=s.viewerOwner||s;if(deviceId!==undefined){if(!require('./discovery.cjs').UUID.test(deviceId)||!owner.chatStore?.load().contacts[deviceId])throw Error('Invalid computer.');return openChat(owner,{conversation:'p:'+deviceId});}return openChat(owner);});
-function resolveRemoteTarget(value) {
-  const known = preferences.decorate(value), route = preferences.destination(known);
+async function resolveNamedAddress(s, address) {
+  const { lanComputerName, resolveLanComputer } = require('./discovery.cjs');
+  const parsed = lanComputerName(address);
+  if (!parsed) return;
+  const peers = (s.viewerOwner || s).discovery?.snapshot().peers || [];
+  return resolveLanComputer(parsed, { peers, saved:preferences.namedLanComputers() });
+}
+async function resolveRemoteTarget(s, value) {
+  const named = await resolveNamedAddress(s, value.address);
+  const selection = named ? { ...value, ...named, endpoint:'' } : value;
+  const known = preferences.decorate(selection), route = preferences.destination(named ? selection : known);
   const owner = preferences.card(route)?.deviceId;
   if (!route.endpoint && known.deviceId && owner && owner !== known.deviceId) throw Error('The IP address now belongs to a different computer.');
   const password = value.password || preferences.recall({ ...route, deviceId:known.deviceId });
-  return { address:route.address, endpoint:route.endpoint, password, passwordResolved:true, serverKey:value.serverKey||'', deviceId:known.deviceId||'', routeChanged:known.routeChanged, preview:known.preview||'' };
+  return { address:route.address, endpoint:route.endpoint, password, passwordResolved:true, serverKey:value.serverKey||'', deviceId:known.deviceId||'', routeChanged:known.routeChanged||!!named?.verifyDevice, preview:known.preview||'' };
 }
-ipcMain.handle('remote-open',(e,value)=>{
+ipcMain.handle('remote-open',async(e,value)=>{
   const caller=state(e),owner=caller.viewerOwner||caller;
   if(!value||typeof value!=='object'||typeof value.address!=='string'||value.address.length>300||typeof value.password!=='string'||value.password.length>128||value.serverKey!==undefined&&(typeof value.serverKey!=='string'||value.serverKey.length>500))throw Error('Invalid remote destination.');
-  const target=resolveRemoteTarget(value);
+  const target=await resolveRemoteTarget(owner,value);
   if([...states.values()].filter(s=>s.viewerOwner===owner).length>=8)throw Error('Close a remote window before opening another.');
   createWindow({viewerOwner:owner,target});return true;
 });
@@ -530,14 +539,19 @@ ipcMain.handle('fixed-password', (e, value) => {
   if (s.directSocket?.readyState === 1) s.directSocket.send(JSON.stringify({ type: 'register', hostToken: s.directHostToken, ...s.identity, ...compactProfile(), multiDesktop: true, password }));
   return password;
 });
-ipcMain.handle('favorite-save', (e, value) => { state(e); preferences.save(value);computerChanged(); return preferences.list(); });
+ipcMain.handle('favorite-save', async(e, value) => {
+  const s=state(e),named=await resolveNamedAddress(s,value?.address);
+  preferences.save(named?{...value,...named,endpoint:''}:value);
+  computerChanged();return preferences.list();
+});
 ipcMain.handle('favorite-get', (e, id) => { state(e); const record=preferences.get(id);record.password=preferences.recall(record)||record.password;if(!record.serverKey && settings().serverKeys?.[record.endpoint]) record.serverKey=safeStorage.decryptString(Buffer.from(settings().serverKeys[record.endpoint],'base64')); return record; });
 ipcMain.handle('connections', (e, operation, value) => {
-  state(e);
+  const s=state(e);
   if(operation==='history')return preferences.history();
   if(operation==='computers')return preferences.computers();
   if(operation==='recall')return preferences.recall(value);
-  if(operation==='target')return resolveRemoteTarget(value);
+  if(operation==='target')return resolveRemoteTarget(s,value);
+  if(operation==='lan-name')return resolveNamedAddress(s,value);
   if(operation==='attempt')return preferences.attempt(value);
   if(operation==='connected'){
     if(value.peer) rememberComputer(value.peer,{address:value.address,endpoint:value.endpoint});

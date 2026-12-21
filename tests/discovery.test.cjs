@@ -4,8 +4,20 @@ const assert = require('node:assert/strict');
 const dgram = require('node:dgram');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
-const { Discovery } = require('../desktop/discovery.cjs');
+const { Discovery, lanComputerName, resolveLanComputer } = require('../desktop/discovery.cjs');
 const { localAddress, interfaces, sourceAddress } = require('../shared/network.cjs');
+
+test('direct LAN connection by computer name prefers discovery and validates DNS results', async () => {
+  const known = { name:'OFFICE-PC', deviceId:crypto.randomUUID(), address:'192.168.1.3:8790' };
+  const dns = async name=>{assert.equal(name,'office-pc');return [{address:'192.168.1.9'}];};
+  const resolve = (address, peers=[], lookup=dns) => resolveLanComputer(lanComputerName(address), { peers, saved:[known], lookup });
+  assert.deepEqual(await resolve('Office-PC', [{computerName:'office-pc',deviceId:known.deviceId,endpoints:['192.168.1.8:80']}], () => assert.fail('Live discovery should not wait for DNS')), {address:'192.168.1.8:80', deviceId:known.deviceId});
+  assert.deepEqual(await resolve('Office-PC:8791'),{address:'192.168.1.9:8791',deviceId:known.deviceId,verifyDevice:true});
+  await assert.rejects(resolve('office-pc',[],async()=>[{address:'8.8.8.8'}]),/must resolve to a LAN IP/);
+  await assert.rejects(resolve('office-pc',[{computerName:'OFFICE-PC',deviceId:crypto.randomUUID(),endpoints:['192.168.1.10:8788']}]),/More than one computer/);
+  assert.equal(lanComputerName('192.168.1.10'), undefined);
+  assert.equal(lanComputerName('office-pc:99999'), undefined);
+});
 
 test('VPN discovery probes the company network from saved IPs without scanning broad VPN routes', () => {
   const { discoveryTargets } = require('../desktop/discovery.cjs');

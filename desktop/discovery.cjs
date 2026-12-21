@@ -4,9 +4,49 @@ const http = require('node:http');
 const { EventEmitter } = require('node:events');
 const { execFile } = require('node:child_process');
 const path = require('node:path');
+const { lookup: lookupName } = require('node:dns/promises');
 const { localAddress, interfaces, sourceAddress, ipv4 } = require('../shared/network.cjs');
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const GROUP = '239.255.87.89', PORT = 8789;
+
+function lanComputerName(address) {
+  const match = /^([a-z0-9_.-]+)(?::(\d{1,5}))?$/i.exec(String(address || '').trim());
+  if (!match || !/[a-z_-]/i.test(match[1])) return;
+  const name = match[1].toLowerCase().replace(/\.$/, '');
+  const port = match[2] === undefined ? undefined : Number(match[2]);
+  if (!name || name.length > 253 || name.split('.').some(label => !/^[a-z0-9_][a-z0-9_-]{0,62}$/.test(label)) || (port !== undefined && (port < 1 || port > 65535))) return;
+  return { name, port };
+}
+
+async function resolveLanComputer({ name, port }, { peers, saved, lookup = lookupName }) {
+  const matches = saved.filter(computer => lanComputerName(computer.name)?.name === name);
+  const nearby = peers.filter(peer => peer.endpoints?.length && (lanComputerName(peer.computerName)?.name === name || matches.some(computer => computer.deviceId === peer.deviceId)));
+  const identities = new Set([...matches, ...nearby].map(computer => computer.deviceId));
+  if (identities.size > 1) throw Error('More than one computer uses this name. Enter its IP address.');
+  const known = nearby[0] || matches[0], savedAddress = matches[0]?.address;
+  const target = nearby[0]?.endpoints[0] || savedAddress;
+  const previous = target && new URL(`http://${target}`);
+  const previousPort = Number(target?.split(':')[1]) || 8788;
+  const selectedPort = port ?? previousPort;
+  const deviceId = known?.deviceId;
+  if (nearby.length) return { address:`${previous.hostname}:${selectedPort}`, deviceId };
+
+  let deadline;
+  try {
+    const addresses = await Promise.race([
+      lookup(name, { family:4, all:true }),
+      new Promise(resolve => { deadline = setTimeout(() => resolve([]), 2500); })
+    ]);
+    const local = addresses.find(result => localAddress(result.address));
+    if (local) return { address:`${local.address}:${selectedPort}`, deviceId, verifyDevice:!!deviceId && (local.address !== previous?.hostname || selectedPort !== previousPort) };
+    if (addresses.length) throw Error('The computer name must resolve to a LAN IP address.');
+  } catch (error) {
+    if (!['ENOTFOUND','EAI_AGAIN','ENODATA'].includes(error.code)) throw error;
+  } finally { clearTimeout(deadline); }
+
+  if (savedAddress && localAddress(previous.hostname)) return { address:`${previous.hostname}:${selectedPort}`, deviceId, verifyDevice:true };
+  throw Error('Computer name was not found on the LAN.');
+}
 
 // Probe only small private networks anchored by a known computer or local NIC.
 // Rotate across networks so a large address book cannot starve later entries.
@@ -27,7 +67,7 @@ function discoveryTargets(endpoints, networks, offset = 0) {
 }
 
 class Discovery extends EventEmitter {
-  constructor({ identity, name, computerName, port, discoveryPort = PORT, networkInterfaces, neighbors = process.platform === 'win32', ttl = 20000,knownEndpoints=()=>[],knownComputers=()=>[],lookup=require('node:dns/promises').lookup,appVersion='' } = {}) {
+  constructor({ identity, name, computerName, port, discoveryPort = PORT, networkInterfaces, neighbors = process.platform === 'win32', ttl = 20000,knownEndpoints=()=>[],knownComputers=()=>[],lookup=lookupName,appVersion='' } = {}) {
     super(); Object.assign(this, { identity, name, computerName, port, discoveryPort, networkInterfaces, neighbors, ttl,knownEndpoints,knownComputers,lookup,appVersion });
     this.peers = new Map(); this.senders = new Map(); this.errors = new Set(); this.closed = false; this.lastReply = new Map(); this.requests = new Set();
   }
@@ -168,4 +208,4 @@ class Discovery extends EventEmitter {
     this.senders.clear(); try { this.receiver?.close(); } catch {}
   }
 }
-module.exports = { Discovery, UUID, discoveryTargets };
+module.exports = { Discovery, UUID, discoveryTargets, lanComputerName, resolveLanComputer };
