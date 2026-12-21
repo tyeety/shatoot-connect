@@ -49,6 +49,29 @@ test('known LAN computers publish wallpaper without chat or screen approval; leg
  discovery.refresh();await wait(()=>discovery.snapshot().peers[0]?.preview===preview);assert.equal(requests,1);assert.equal(discovery.snapshot().peers[0].previewKind,'wallpaper');
  previewKind='screenshot';discovery.peers.clear();discovery.knownProbeAt=0;discovery.refresh();await wait(()=>requests===2);await new Promise(r=>setTimeout(r,50));assert.equal(discovery.snapshot().peers[0].preview,undefined);
 });
+test('LAN name lookup follows a changed address only when the listener reports the saved device ID', async t => {
+  const { createSignalingServer } = require('../server/index.cjs');
+  const deviceId=crypto.randomUUID();
+  let announcedId=crypto.randomUUID(), port;
+  const server=createSignalingServer({host:'127.0.0.1',port:0,directHostToken:'test-token',presence:()=>({
+    service:'ShatootConnect',version:1,kind:'presence',deviceId:announcedId,name:'Office',computerName:'OFFICE-PC',port
+  })});
+  port=(await server.listen()).port;
+  t.after(()=>server.close());
+  const discovery=new Discovery({
+    identity:{deviceId:crypto.randomUUID()},networkInterfaces:()=>({}),neighbors:false,
+    knownComputers:()=>[{deviceId,name:'OFFICE-PC',address:`127.0.0.2:${port}`}],
+    lookup:async name=>{assert.equal(name,'OFFICE-PC');return { address:'127.0.0.1' };}
+  });
+  t.after(()=>discovery.close());
+  await discovery.probeComputerNames();
+  assert.deepEqual(discovery.snapshot().peers,[]);
+  announcedId=deviceId;
+  await discovery.probeComputerNames();
+  assert.equal(discovery.snapshot().peers[0].computerName,'OFFICE-PC');
+  assert.deepEqual(discovery.snapshot().peers[0].endpoints,[`127.0.0.1:${port}`]);
+});
+
 test('LAN interface selection keeps physical, VPN and link-local networks, choosing the most specific route', () => {
   const networks = { WiFi: [{ family: 'IPv4', internal: false, address: '192.168.1.4', netmask: '255.255.255.0' }], VPN: [{ family: 'IPv4', internal: false, address: '10.8.0.2', netmask: '255.0.0.0' }], Tail: [{ family: 'IPv4', internal: false, address: '100.77.1.1', netmask: '255.192.0.0' }], Link: [{ family: 'IPv4', internal: false, address: '169.254.10.1', netmask: '255.255.0.0' }] };
   assert.equal(interfaces(networks).length, 4); assert.equal(interfaces(networks)[0].broadcast, '192.168.1.255');

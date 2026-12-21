@@ -81,7 +81,7 @@ function updateControls() {
 function register() {
   if (!registrationWanted || socket?.readyState !== WebSocket.OPEN) return;
   if (config.fixedPassword && !supportsFixedPassword) { status('Fixed password is saved for LAN. Update the Internet server for Internet access.', true); return; }
-  socket.send(JSON.stringify({ type: 'register', deviceId: config.deviceId, deviceSecret: config.deviceSecret, name: config.name, avatar: config.avatar, status: config.status,appVersion:config.version,multiDesktop: true, password: config.fixedPassword || '' }));
+  socket.send(JSON.stringify({ type: 'register', deviceId: config.deviceId, deviceSecret: config.deviceSecret, name: config.name, computerName:config.computerName, avatar: config.avatar, status: config.status,appVersion:config.version,multiDesktop: true, password: config.fixedPassword || '' }));
   status('دریافت شناسه از سرور…');
 }
 function scheduleReconnect() {
@@ -180,13 +180,19 @@ async function onMessage(m) {
       stopSession(false); status(e.message, true);
     });
   } else if (m.type === 'accepted' && role === 'joining') {
-    const generation=peerGeneration;remoteComputer=m.peer||{};if(connectionAttempt)remoteComputer=await api.computerCard('remember',{peer:remoteComputer,route:{address:connectionAttempt.address,endpoint:connectionAttempt.endpoint}});
-    if(connectionAttempt)renderHistory(await api.connections('connected',connectionAttempt));
-    if(generation!==peerGeneration||role!=='joining')return;
+    const generation=peerGeneration;remoteComputer=m.peer||{};
+    const acceptedTarget = connectionAttempt && { ...connectionAttempt, peer:m.peer };
+    if(remoteRetry?.target&&remoteComputer.deviceId)remoteRetry.target.deviceId=remoteComputer.deviceId;
     allowedControl = m.control === true; role = 'viewer';
     if (allowedControl) await api.exchange('viewer-start');
     if(generation!==peerGeneration||role!=='viewer'){api.exchange('stop').catch(()=>{});return;}
     createPeer(); showSession(); status('در حال برقراری اتصال مستقیم…'); updateControls();
+    if(acceptedTarget)api.connections('connected',acceptedTarget).then(history=>{
+      if(!config.viewerWindow)renderHistory(history);
+      if(generation!==peerGeneration||role!=='viewer')return;
+      const name=history.find(record=>record.deviceId&&record.deviceId===remoteComputer.deviceId)?.displayName;
+      if(name)$('session-title').textContent=name;
+    }).catch(error=>console.warn(error.message));
   } else if (m.type === 'peer-ready' && role === 'host') {
     createPeer(); showSession();
     sender = pc.addTrack(stream.getVideoTracks()[0], stream);
@@ -368,7 +374,7 @@ $('privacy-screen').onclick=guarded(async()=>{if(role!=='viewer'||!remotePrivacy
 function showSession() {
   privacyButton();
   $('session-panel').hidden = false; $('open-received').hidden = true; $('file-transfer-status').hidden=true;
-  $('session-title').textContent = role==='host'?'صفحهٔ شما در حال اشتراک‌گذاری است':remoteComputer.displayName||'میز کار از راه دور';
+  $('session-title').textContent = role==='host'?'صفحهٔ شما در حال اشتراک‌گذاری است':remoteComputer.displayName||remoteComputer.name||'میز کار از راه دور';
   inputLabel();
   $('live-quality').value = $('quality').value;
   $('live-quality').hidden = role !== 'viewer';
@@ -622,11 +628,12 @@ $('host-stop').onclick = () => {
 async function joinTarget(record,retrying=false) {
   if(!config.viewerWindow&&!config.smoke)return api.openRemote(record?.address?record:{address:$('remote-id').value,password:$('remote-password').value,endpoint:$('server-url').value,serverKey:$('server-key').value});
   if(role!=='idle'||outgoingAttempt)return;
-  if(record?.address){$('remote-id').value=record.address;$('remote-password').value=record.password||'';}
   showRemoteLoading('Connecting to the remote computer…');
   const attempt=new window.ConnectionAttempt();outgoingAttempt=attempt;role='joining';updateControls();
   joinTimer=setTimeout(()=>{if(outgoingAttempt!==attempt)return;if(remoteRetry?.established)interruptSession('Connection timed out. Check host approval and network settings.');else{stopSession(true);showRemoteLoading('Connection timed out. Check host approval and network settings.',true);status('Connection timed out. Check host approval and network settings.',true);}},60000);
   try{
+    if(retrying&&record?.deviceId)record=await attempt.wait(api.connections('target',record));
+    if(record?.address){$('remote-id').value=record.address;$('remote-password').value=record.password||'';}
     if(record?.endpoint){
       if(config.internetEnabled===false){config.internetEnabled=await attempt.wait(api.internetEnabled(true));$('internet-enabled').checked=true;}
       if(record.endpoint!==$('server-url').value||record.serverKey!==$('server-key').value){
@@ -636,9 +643,9 @@ async function joinTarget(record,retrying=false) {
       }
     }
     const id=$('remote-id').value.replace(/\s/g,'');let password=$('remote-password').value;
-    if(!password&&config.rememberPasswords){password=await attempt.wait(api.connections('recall',{address:id,endpoint:$('server-url').value}));$('remote-password').value=password;}
-    connectionAttempt={address:id,password,endpoint:$('server-url').value,serverKey:$('server-key').value};if(remoteRetry&&!retrying)remoteRetry.arm(connectionAttempt);
-    await attempt.wait(api.connections('attempt',connectionAttempt));
+    const deviceId=record?.deviceId;
+    if(!password&&!record?.passwordResolved&&config.rememberPasswords){password=await attempt.wait(api.connections('recall',{address:id,endpoint:$('server-url').value,deviceId}));$('remote-password').value=password;}
+    connectionAttempt={address:id,password,endpoint:$('server-url').value,serverKey:$('server-key').value,deviceId,routeChanged:record?.routeChanged};if(remoteRetry&&!retrying)remoteRetry.arm(connectionAttempt);
     if(id.includes('.')||id.includes(':')){
       if(!password)throw new Error(tr('Enter the host LAN password.'));
       const endpoint=await attempt.wait(api.directEndpoint(id));sessionRoute='lan-viewer';iceServers=[];forceRelay=false;
@@ -650,14 +657,18 @@ async function joinTarget(record,retrying=false) {
           if(directSocket!==ws||attempt.cancelled)return;let message;try{message=JSON.parse(event.data)}catch{return}
           if(message.type==='ready'){
             if(!message.direct||message.service!=='ShatootConnect'||message.protocol!==2){reject(new Error(tr('This address is not a direct LAN listener.')));ws.close();return;}
-            ws.send(JSON.stringify({type:'join',id:'direct',password,name:config.name,deviceId:config.deviceId}));resolve();return;
+            if(deviceId&&message.deviceId!==deviceId&&(message.deviceId||record?.routeChanged)){
+              reject(new Error(tr(message.deviceId?'The IP address now belongs to a different computer.':'Could not verify the saved computer at its new IP address.')));
+              ws.close();return;
+            }
+            ws.send(JSON.stringify({type:'join',id:'direct',password,name:config.name,deviceId:config.deviceId,targetDeviceId:deviceId}));resolve();return;
           }
           messageQueue=messageQueue.then(()=>{if(!attempt.cancelled)return dispatch(message,'lan-viewer')}).catch(e=>{if(!attempt.cancelled){interruptSession(e.message)}});
         };
       }));status('درخواست ارسال شد؛ منتظر تأیید میزبان هستیم.');return;
     }
     if(!/^\d{9}$/.test(id)||!password)throw new Error('شناسهٔ ۹ رقمی و رمز میزبان را وارد کنید.');
-    await attempt.wait(connect());attempt.check();send({type:'join',id,password,name:config.name,deviceId:config.deviceId});
+    await attempt.wait(connect());attempt.check();send({type:'join',id,password,name:config.name,deviceId:config.deviceId,targetDeviceId:deviceId});
     $('session-panel').hidden=false;$('video-stage').hidden=true;$('session-title').textContent='در انتظار تأیید میزبان';$('control-label').textContent='';
   }catch(error){if(attempt.cancelled||outgoingAttempt!==attempt)return;stopSession(false);showRemoteLoading(error.message,!retrying);throw error;}
 }
@@ -676,7 +687,7 @@ async function renderComputers(){
   window.closeComputerMenu?.();
   for(const record of records.filter(record=>!window.computerCollectionFilter||window.computerCollectionFilter.accept(record))){
     const row=document.createElement('div');row.className=record.saved?'favorite-row':'history-row';row.dataset.address=record.address;row.dataset.saved=String(record.saved);row.dataset.connectedAt=String(record.at||0);applyComputerPreview(row,record);
-    row.draggable=record.pinned;row.classList.toggle('pinned-draggable',record.pinned);row.dataset.pinKey=record.pinKey;row.title=tr('App version')+': '+(record.appVersion||tr('Version unknown'));
+    row.draggable=record.pinned;row.classList.toggle('pinned-draggable',record.pinned);row.dataset.pinKey=record.pinKey;row.title=(record.computerName?record.computerName+' · ':'')+tr('App version')+': '+(record.appVersion||tr('Version unknown'));
     const connectButton=document.createElement('button');connectButton.className=record.saved?'favorite-connect':'history-connect';connectButton.title=tr('Connect to a computer');
     const wrap=document.createElement('span');wrap.className='avatar-wrap';const avatar=document.createElement('img');avatar.className='profile-avatar';avatar.src=record.avatar||'assets/person.svg';avatar.alt='';const dot=document.createElement('span');const live=window.collaboration?.peer(record.deviceId)||window.collaboration?.nearby?.find(p=>p.deviceId===record.deviceId);dot.className='presence-dot presence-'+(live?record.status||'available':'offline');wrap.append(avatar,dot);
     const name=document.createElement('b');name.textContent=record.displayName||record.name;name.dir='auto';const address=document.createElement('small');address.textContent=record.address;address.dir='ltr';connectButton.append(wrap,name,address);
@@ -859,10 +870,10 @@ $('language').onchange = guarded(async () => { window.i18n.setLanguage(await api
   window.shatootconnectSmoke = config.smoke;
   api.onComputerCards(()=>{api.config().then(c=>renderFavorites(c.favorites));api.connections('history').then(renderHistory);window.collaboration?.refresh();api.discovery().then(v=>window.messenger?.renderDiscovery(v));});
   api.onEditProfile(()=>{$('settings-dialog').showModal();selectSettingsTab('profile');$('profile-name').focus();});
-  window.messenger = window.installMessenger({ api, self: { deviceId: config.deviceId, name: config.name, avatar: config.avatar, status: config.status,appVersion:config.version,bio:config.bio,photos:config.photos }, internet: () => ({ registered, supported: window.collaborationServerReady, endpoint: config.endpoint, send: data => { if (socket?.readyState !== WebSocket.OPEN) throw new Error('Not connected to the server.'); socket.send(JSON.stringify(data)); } }), ensureInternet: connect, remote: address => { $('remote-id').value = address; $('remote-password').focus(); } });
+  window.messenger = window.installMessenger({ api, self: { deviceId: config.deviceId, name: config.name, computerName:config.computerName, avatar: config.avatar, status: config.status,appVersion:config.version,bio:config.bio,photos:config.photos }, internet: () => ({ registered, supported: window.collaborationServerReady, endpoint: config.endpoint, send: data => { if (socket?.readyState !== WebSocket.OPEN) throw new Error('Not connected to the server.'); socket.send(JSON.stringify(data)); } }), ensureInternet: connect, remote: address => { $('remote-id').value = address; $('remote-password').focus(); } });
   const own=document.createElement('button');own.id='own-profile';own.className='small-button';own.onclick=()=>{$('settings-dialog').showModal();selectSettingsTab('profile');};document.querySelector('main>header').prepend(own);const ownProfile=()=>window.renderChatPerson(own,config);ownProfile();
-  api.onProfileChanged(next=>{Object.assign(config,next);if($('profile-status'))$('profile-status').value=next.status;ownProfile();Object.assign(window.collaboration.self,next);if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({type:'profile',name:next.name,status:next.status,avatar:next.avatar}));for(const s of window.collaboration.sessions.values())if(s.channel?.readyState==='open')window.collaboration.rpc(s,'profile',window.collaboration.self).catch(()=>{});window.collaboration.notify();});
-  window.installClientSettings(config, async next => {ownProfile(); Object.assign(window.collaboration.self, next); if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type:'profile',name:next.name,status:next.status,avatar:next.avatar})); for (const s of window.collaboration.sessions.values()) if (s.channel?.readyState === 'open') window.collaboration.rpc(s, 'profile', window.collaboration.self).catch(e => status(e.message,true)); window.collaboration.notify(); });
+  api.onProfileChanged(next=>{Object.assign(config,next);if($('profile-status'))$('profile-status').value=next.status;ownProfile();Object.assign(window.collaboration.self,next);if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({type:'profile',name:next.name,computerName:config.computerName,status:next.status,avatar:next.avatar}));for(const s of window.collaboration.sessions.values())if(s.channel?.readyState==='open')window.collaboration.rpc(s,'profile',window.collaboration.self).catch(()=>{});window.collaboration.notify();});
+  window.installClientSettings(config, async next => {ownProfile(); Object.assign(window.collaboration.self, next); if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type:'profile',name:next.name,computerName:config.computerName,status:next.status,avatar:next.avatar})); for (const s of window.collaboration.sessions.values()) if (s.channel?.readyState === 'open') window.collaboration.rpc(s, 'profile', window.collaboration.self).catch(e => status(e.message,true)); window.collaboration.notify(); });
   $('shared-cursor').checked = config.sharedCursor === true; $('show-host-cursor').checked = config.showHostCursor;
   $('unattended').checked = config.unattended === true; $('fixed-password').value = config.fixedPassword || ''; $('password-label').textContent = tr(config.fixedPassword ? 'Host password' : 'رمز موقت'); renderFavorites(config.favorites || []);
   $('host-stop').innerHTML='<span class="mi pause" aria-hidden="true"></span>';$('host-stop').title=tr('Pause incoming connections');$('host-stop').setAttribute('aria-label',tr('Pause incoming connections'));

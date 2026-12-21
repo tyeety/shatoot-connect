@@ -63,12 +63,19 @@
     cancelPending(){for(const attempt of this.connectAttempts)attempt.cancel();for(const s of [...this.sessions.values()])if(s.outgoingAttempt&&s.channel?.readyState!=='open')this.close(s,'Connection cancelled.');}
     async connectDestination(destination,attempt) {
       await attempt.wait(this.ready);
-      const addressKey=String(destination.address||'').replace(/\s/g,'').toLowerCase(),endpoint=destination.endpoint||this.internet().endpoint;
+      let addressKey=String(destination.address||'').replace(/\s/g,'').toLowerCase();
+      const endpoint=destination.endpoint||this.internet().endpoint;
       if(!destination.deviceId){const known=this.catalog.contacts.find(c=>c.route?.type===destination.type&&String(c.route.address||'').replace(/\s/g,'').toLowerCase()===addressKey&&(destination.type!=='id'||c.route.endpoint===endpoint));if(known)destination={...destination,deviceId:known.deviceId,name:known.name};}
+      const currentAddress = destination.type==='lan' && this.nearby?.find(peer=>peer.deviceId===destination.deviceId)?.endpoints[0];
+      if(currentAddress){destination={...destination,address:currentAddress};addressKey=currentAddress.toLowerCase();}
       const sameRoute=[...this.sessions.values()].find(s=>!s.closed&&(!destination.deviceId||s.peer?.deviceId===destination.deviceId)&&s.route.type===destination.type&&(destination.type!=='id'||s.route.endpoint===endpoint)&&(String(s.route.address||s.peer?.id||'').replace(/\s/g,'').toLowerCase()===addressKey));
       if(sameRoute)return attempt.wait(sameRoute.promise);
       if (destination.deviceId && this.peer(destination.deviceId)) return this.peer(destination.deviceId);
-      const pending = [...this.sessions.values()].find(s => !s.closed && destination.deviceId && s.peer?.deviceId === destination.deviceId); if (pending) return attempt.wait(pending.promise);
+      const pending = [...this.sessions.values()].find(s => !s.closed && destination.deviceId && s.peer?.deviceId === destination.deviceId);
+      if (pending) {
+        if (currentAddress && pending.route.type==='lan' && pending.route.address!==currentAddress && pending.outgoingAttempt?.background) this.close(pending,'LAN address changed.');
+        else return attempt.wait(pending.promise);
+      }
       const id = crypto.randomUUID(); let route;
       if (destination.type === 'lan') {
         const endpoint = await attempt.wait(this.api.directEndpoint(destination.address)), ws = new window.LANSocket(endpoint);
@@ -80,7 +87,8 @@
           if(s.closed||attempt.cancelled)return;let message; try { message = JSON.parse(event.data); } catch { return; }
           if (message.type === 'ready') {
             if (!message.features?.includes('collaboration-v1') || !message.direct) { this.close(s, 'Update Shatoot Connect on the other computer.'); return; }
-            route.send({ type: 'collab-request', session: id, target: 'direct', deviceId:this.self.deviceId,name:this.self.name,avatar:this.self.avatar,status:this.self.status });
+            if (destination.deviceId && message.deviceId && message.deviceId!==destination.deviceId) { this.close(s,'The IP address now belongs to a different computer.'); return; }
+            route.send({ type: 'collab-request', session: id, target: 'direct', deviceId:this.self.deviceId,name:this.self.name,computerName:this.self.computerName,avatar:this.self.avatar,status:this.self.status });
           } else if (message.type?.startsWith('collab-')) this.receive(message, route);
         };
         return attempt.wait(s.promise);
@@ -118,8 +126,11 @@
           if (!UUID.test(message.peer?.deviceId) || (s.peer && s.peer.deviceId !== message.peer.deviceId)) throw new Error('The chat device identity changed.');
           s.peer = message.peer;
           await this.api.collaboration('grant', { session: s.id, peer: s.peer });
-          await this.api.collaboration('contact', { peer: s.peer, route: s.route.type === 'incoming-lan' ? null : { type: s.route.type, address: s.route.address || s.peer.id, endpoint: s.route.endpoint } });
-          await this.makePeer(s, message); await this.refresh();
+          await Promise.all([
+            this.makePeer(s, message),
+            this.api.collaboration('contact', { peer: s.peer, route: s.route.type === 'incoming-lan' ? null : { type: s.route.type, address: s.route.address || s.peer.id, endpoint: s.route.endpoint } })
+          ]);
+          this.refreshSoon();
         } else if (message.type === 'collab-signal' && s.pc) {
           const data = message.data;
           if (data.description) { await s.pc.setRemoteDescription(data.description); for (const candidate of s.candidates.splice(0)) await s.pc.addIceCandidate(candidate); if (data.description.type === 'offer') { await s.pc.setLocalDescription(); s.route.send({ type: 'collab-signal', session: s.id, data: { description: s.pc.localDescription.toJSON() } }); } }
@@ -192,7 +203,7 @@
       if(op==='system-info')return this.api.collaboration('system-info',{session:s.id});
       if (op === 'profile') {
         if (value?.deviceId !== s.peer.deviceId) throw new Error('Invalid profile identity.');
-        Object.assign(s.peer, { name: String(value.name || s.peer.name).slice(0, 60), avatar: value.avatar, status: value.status,bio:value.bio,photos:value.photos,appVersion:typeof value.appVersion==='string'&&value.appVersion.length<=32&&/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(value.appVersion)?value.appVersion:'' });
+        Object.assign(s.peer, { name: String(value.name || s.peer.name).slice(0, 60), computerName:value.computerName||s.peer.computerName, avatar: value.avatar, status: value.status,bio:value.bio,photos:value.photos,appVersion:typeof value.appVersion==='string'&&value.appVersion.length<=32&&/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(value.appVersion)?value.appVersion:'' });
         await this.api.collaboration('contact', { peer: s.peer }); await this.refresh(); return {features:['computer-info-v1','message-changes-v1','desktop-card-preview-v1','wallpaper-card-v1','message-receipts-v1','message-reactions-v1','stories-v1','story-media-v1','story-events-v1','story-design-v1','message-age-v1']};
       }
       if(op==='story-media-read')return this.api.collaboration('story-media-read',{...value,session:s.id});

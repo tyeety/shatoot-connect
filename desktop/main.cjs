@@ -54,7 +54,7 @@ setInterval(()=>{inputControl.tick();publishInputControl();},150).unref();
 let localServer, tray, quitting = false;
 let settingsCache;
 const compactProfile=()=>{const {photos,...value}=profile();return value;};
-const profile = () => ({ ...require('../shared/profile.cjs').profile(settings().profile),appVersion:app.getVersion(), name: settings().profile?.name || require('node:os').hostname() });
+const profile = () => ({ ...require('../shared/profile.cjs').profile(settings().profile),appVersion:app.getVersion(), computerName:require('node:os').hostname(), name: settings().profile?.name || require('node:os').hostname() });
 const sessionPreviews=new (require('./session-preview.cjs').SessionPreviews)({file:path.join(app.getPath('userData'),'session-previews.json'),encrypt:text=>safeStorage.encryptString(text),decrypt:bytes=>safeStorage.decryptString(bytes)});
 const update = new (require('./updater.cjs').Updater)({ version: app.getVersion(), directory: path.join(app.getPath('userData'), 'updates'), portable: !!process.env.PORTABLE_EXECUTABLE_FILE, request: require('./updater.cjs').electronResponse,
   changed: value => { for (const s of states.values()) { if (!s.win.isDestroyed()) s.win.webContents.send('update-status', value); } } });
@@ -333,10 +333,17 @@ function openChat(s,target) {
 ipcMain.handle('chat-target',e=>{const s=state(e);if(s.chatWindow?.webContents!==e.sender&&!(workspaceRoot===s.win&&s.win.webContents===e.sender))throw new Error('Invalid chat target request.');const target=s.chatTarget;s.chatTarget=null;return target;});
 function openUpdateSettings(s){showMain(s);s.win.webContents.send('settings-open','updates');}
 ipcMain.handle('chat-open', (e,deviceId) => {const s=state(e),owner=s.viewerOwner||s;if(deviceId!==undefined){if(!require('./discovery.cjs').UUID.test(deviceId)||!owner.chatStore?.load().contacts[deviceId])throw Error('Invalid computer.');return openChat(owner,{conversation:'p:'+deviceId});}return openChat(owner);});
+function resolveRemoteTarget(value) {
+  const known = preferences.decorate(value), route = preferences.destination(known);
+  const owner = preferences.card(route)?.deviceId;
+  if (!route.endpoint && known.deviceId && owner && owner !== known.deviceId) throw Error('The IP address now belongs to a different computer.');
+  const password = value.password || preferences.recall({ ...route, deviceId:known.deviceId });
+  return { address:route.address, endpoint:route.endpoint, password, passwordResolved:true, serverKey:value.serverKey||'', deviceId:known.deviceId||'', routeChanged:known.routeChanged, preview:known.preview||'' };
+}
 ipcMain.handle('remote-open',(e,value)=>{
   const caller=state(e),owner=caller.viewerOwner||caller;
   if(!value||typeof value!=='object'||typeof value.address!=='string'||value.address.length>300||typeof value.password!=='string'||value.password.length>128||value.serverKey!==undefined&&(typeof value.serverKey!=='string'||value.serverKey.length>500))throw Error('Invalid remote destination.');
-  const known=preferences.decorate(value),target={...preferences.destination(value),password:value.password,serverKey:value.serverKey||'',deviceId:known.deviceId||'',preview:known.preview||''};delete target.key;
+  const target=resolveRemoteTarget(value);
   if([...states.values()].filter(s=>s.viewerOwner===owner).length>=8)throw Error('Close a remote window before opening another.');
   createWindow({viewerOwner:owner,target});return true;
 });
@@ -349,7 +356,7 @@ ipcMain.handle('chat-connect-computer',(e,deviceId)=>{
   const contact=s.chatStore?.load().contacts[deviceId],peer=contact&&preferences.decorate(contact,contact.route||{});if(!peer?.route)throw new Error('This computer has no saved connection address.');
   const target=preferences.destination({address:peer.route.address,endpoint:peer.route.endpoint});
   const saved=preferences.list().find(record=>record.deviceId===deviceId||record.address===target.address&&record.endpoint===target.endpoint);
-  showMain(s);if(saved)s.win.webContents.send('connect-favorite',saved.id);else s.win.webContents.send('connect-computer',{address:target.address,endpoint:target.endpoint,password:preferences.recall(target)});
+  showMain(s);if(saved)s.win.webContents.send('connect-favorite',saved.id);else s.win.webContents.send('connect-computer',{address:target.address,endpoint:target.endpoint,deviceId,routeChanged:peer.routeChanged,password:preferences.recall({...target,deviceId})});
 });
 ipcMain.handle('chat-close', e => state(e).chatWindow?.close());
 ipcMain.handle('chat-call', (e, operation, args = []) => {
@@ -389,9 +396,9 @@ ipcMain.handle('firewall-status',async(e,force=false)=>{const s=state(e);if(smok
 ipcMain.handle('firewall-repair',async e=>{const s=state(e);if(smoke){s.firewallStatus={needsRepair:false};return true;}try{return await require('./firewall.cjs').repairFirewall(app.getPath('exe'),settings().lanListenPort||8788);}finally{firewallCheck=null;}});
 ipcMain.handle('chat-preferences', (e, value) => { state(e); if (!value || typeof value.autoAcceptFiles !== 'boolean' || typeof value.requireChatApproval !== 'boolean') throw new Error('Invalid chat settings.'); saveSettings({ autoAcceptFiles: value.autoAcceptFiles, requireChatApproval: value.requireChatApproval }); return value; });
 ipcMain.handle('chat-remote-visible',(e,value)=>{state(e);if(typeof value!=='boolean')throw new Error('Invalid chat settings.');if(workspaceRoot?.workspaceActive==='chat')workspaceRoot.setContentProtection(!value);saveSettings({showChatInRemote:value});for(const s of states.values()){if(s.chatWindow&&!s.chatWindow.isDestroyed())s.chatWindow.setContentProtection(!value);syncCursorExclusions(s);}return value;});
-function announceProfile(next){for(const s of states.values()){if(!s.owner&&!s.win.isDestroyed())s.win.webContents.send('profile-changed',next);if(s.discovery){s.discovery.name=next.name;s.discovery.status=next.status;s.discovery.refresh();}if(s.directSocket?.readyState===1)s.directSocket.send(JSON.stringify({type:'profile',name:next.name,avatar:next.avatar,status:next.status}));}}
+function announceProfile(next){for(const s of states.values()){if(!s.owner&&!s.win.isDestroyed())s.win.webContents.send('profile-changed',next);if(s.discovery){s.discovery.name=next.name;s.discovery.status=next.status;s.discovery.refresh();}if(s.directSocket?.readyState===1)s.directSocket.send(JSON.stringify({type:'profile',name:next.name,computerName:next.computerName,avatar:next.avatar,status:next.status}));}}
 ipcMain.handle('profile-status',(e,status)=>{state(e);if(!require('../shared/profile.cjs').STATUSES.includes(status))throw Error('Invalid profile status.');const next={...profile(),status};saveSettings({profile:next});announceProfile(next);return next;});
-ipcMain.handle('profile-save', (e, value) => { const s = state(e); if (!value || typeof value.name !== 'string' || !value.name.trim() || value.name.length > 60 || !require('../shared/profile.cjs').STATUSES.includes(value.status)) throw new Error('Enter a profile name and status.'); const next = { ...profile(), name: value.name.trim(), status: value.status,bio:typeof value.bio==='string'?value.bio.slice(0,500):profile().bio||'' }; saveSettings({ profile: next }); if (s.discovery) { s.discovery.name = next.name; s.discovery.status = next.status; s.discovery.refresh(); } if(s.directSocket?.readyState===1)s.directSocket.send(JSON.stringify({type:'profile',name:next.name,avatar:next.avatar,status:next.status})); return next; });
+ipcMain.handle('profile-save', (e, value) => { const s = state(e); if (!value || typeof value.name !== 'string' || !value.name.trim() || value.name.length > 60 || !require('../shared/profile.cjs').STATUSES.includes(value.status)) throw new Error('Enter a profile name and status.'); const next = { ...profile(), name: value.name.trim(), status: value.status,bio:typeof value.bio==='string'?value.bio.slice(0,500):profile().bio||'' }; saveSettings({ profile: next }); if (s.discovery) { s.discovery.name = next.name; s.discovery.status = next.status; s.discovery.refresh(); } if(s.directSocket?.readyState===1)s.directSocket.send(JSON.stringify({type:'profile',name:next.name,computerName:next.computerName,avatar:next.avatar,status:next.status})); return next; });
 async function readProfilePhoto(file,background=false) {
   const mime={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.avif':'image/avif'}[path.extname(file).toLowerCase()];
   if(!mime)throw new Error('This photo could not be opened.');
@@ -498,7 +505,7 @@ ipcMain.handle('config', e => {
   s.sharedCursor = saved.inputModeVersion===1?saved.sharedCursor!==false:true; s.showGuestCursor = saved.showGuestCursor !== false;
   if(saved.inputModeVersion!==1)saveSettings({inputModeVersion:1,sharedCursor:true});
   const pendingFavorite = s.viewerOwner?null:launchFavorite;if(!s.viewerOwner)launchFavorite=null;
-  return {workspace:!!workspaceRoot,viewerWindow:!!s.viewerOwner,viewerActive:s.win.isVisible()&&!s.win.isMinimized(),remoteTarget:s.remoteTarget,remotePreview:s.remoteTarget?(sessionPreviews.get(preferences.destination(s.remoteTarget),s.remoteTarget.deviceId)||{image:s.remoteTarget.preview||'',kind:'wallpaper'}):null,autoQuality:saved.autoQuality!==false,allowPrivacyScreen:saved.allowPrivacyScreen===true,privacyScreenSupported:privacySupported(),showChatInRemote:saved.showChatInRemote===true,theme:saved.theme==='light'?'light':'dark',rememberPasswords: saved.rememberPasswords !== false, startupEnabled: saved.startupEnabled !== false, smoke, endpoint, serverKey, fixedPassword: preferences.fixedPassword(), unattended: preferences.unattended(), internetEnabled: saved.internetEnabled !== false, showGuestCursor: saved.showGuestCursor !== false, showHostCursor: saved.showHostCursor !== false, autoAcceptFiles: saved.autoAcceptFiles !== false, requireChatApproval: saved.requireChatApproval === true, qualityProfile: PROFILES[saved.qualityProfile] ? saved.qualityProfile : 'speed', favorites: preferences.list(), pendingFavorite, sharedCursor: s.sharedCursor, language: s.language, ...s.identity, ...profile(), profiles: PROFILES, version: app.getVersion() };
+  return {workspace:!!workspaceRoot,viewerWindow:!!s.viewerOwner,viewerActive:s.win.isVisible()&&!s.win.isMinimized(),remoteTarget:s.remoteTarget,remotePreview:s.remoteTarget?(sessionPreviews.get(preferences.destination(s.remoteTarget),s.remoteTarget.deviceId)||{image:s.remoteTarget.preview||'',kind:'wallpaper'}):null,autoQuality:saved.autoQuality!==false,allowPrivacyScreen:saved.allowPrivacyScreen===true,privacyScreenSupported:privacySupported(),showChatInRemote:saved.showChatInRemote===true,theme:saved.theme==='light'?'light':'dark',rememberPasswords: saved.rememberPasswords !== false, startupEnabled: saved.startupEnabled !== false, smoke, endpoint, serverKey, fixedPassword: preferences.fixedPassword(), unattended: preferences.unattended(), internetEnabled: saved.internetEnabled !== false, showGuestCursor: saved.showGuestCursor !== false, showHostCursor: saved.showHostCursor !== false, autoAcceptFiles: saved.autoAcceptFiles !== false, requireChatApproval: saved.requireChatApproval === true, qualityProfile: PROFILES[saved.qualityProfile] ? saved.qualityProfile : 'speed', favorites: s.viewerOwner?[]:preferences.list(), pendingFavorite, sharedCursor: s.sharedCursor, language: s.language, ...s.identity, ...profile(), profiles: PROFILES, version: app.getVersion() };
 });
 ipcMain.handle('internet-enabled', (e,value)=>{state(e);if(typeof value!=='boolean')throw new Error('Invalid connection mode.');saveSettings({internetEnabled:value});return value;});
 ipcMain.handle('show-guest-cursor', (e,value)=>{const s=state(e);if(typeof value!=='boolean')throw new Error('Invalid cursor setting.');saveSettings({showGuestCursor:value});s.showGuestCursor=value;if(!value)hideGuestCursor(s);return value;});
@@ -530,8 +537,14 @@ ipcMain.handle('connections', (e, operation, value) => {
   if(operation==='history')return preferences.history();
   if(operation==='computers')return preferences.computers();
   if(operation==='recall')return preferences.recall(value);
+  if(operation==='target')return resolveRemoteTarget(value);
   if(operation==='attempt')return preferences.attempt(value);
-  if(operation==='connected')return preferences.connected(value);
+  if(operation==='connected'){
+    if(value.peer) rememberComputer(value.peer,{address:value.address,endpoint:value.endpoint});
+    const target={...value,deviceId:value.peer?.deviceId||value.deviceId,name:value.peer?.name||value.name};
+    if(typeof target.password==='string')preferences.attempt(target);
+    const history=preferences.connected(target);computerChanged();return history;
+  }
   if(operation==='resolve')return preferences.decorate(value.peer,value.route);
   if(operation==='remember')return preferences.remember(value);
   if(operation==='clear')return preferences.clearHistory();
@@ -593,7 +606,7 @@ ipcMain.handle('direct-listener', async e => {
   s.directStarting = (async () => {
     const hostToken = crypto.randomBytes(32).toString('hex');
     s.directHostToken = hostToken;
-    const presence = () => ({ service: 'ShatootConnect', version: 1,appVersion:app.getVersion(),kind: 'presence', deviceId: s.identity.deviceId, name: profile().name, status: profile().status, port: service.server.address()?.port, capabilities: ['desktop', 'chat', 'files', 'groups'] });
+    const presence = () => ({ service: 'ShatootConnect', version: 1,appVersion:app.getVersion(),kind: 'presence', deviceId: s.identity.deviceId, computerName:profile().computerName, name: profile().name, status: profile().status, port: service.server.address()?.port, capabilities: ['desktop', 'chat', 'files', 'groups'] });
     let service;
     try {
       service=await require('./lan-listener.cjs').listenDirect(port=>createSignalingServer({port,directHostToken:hostToken,presence,deviceProfile:async()=>({...compactProfile(),deviceId:s.identity.deviceId,preview:await wallpaperPreview().catch(()=>''),previewKind:'wallpaper'})}),smoke?0:(settings().lanListenPort||8788));
@@ -614,7 +627,7 @@ ipcMain.handle('direct-listener', async e => {
         ws.on('close', () => { clearTimeout(timer); reject(new Error('LAN listener closed.')); if (!s.win.isDestroyed()) s.win.webContents.send('direct-message', { type: 'ended', reason: 'LAN listener closed.' }); });
       });
       const addresses = Object.values(require('node:os').networkInterfaces()).flat().filter(n => n.family === 'IPv4' && !n.internal).map(n => `${n.address}:${port}`);
-      s.discovery = new (require('./discovery.cjs').Discovery)({ identity: s.identity,appVersion:app.getVersion(),name: profile().name, port,knownEndpoints:()=>preferences.computers().filter(r=>!r.endpoint).map(r=>r.address), ...(smoke ? { discoveryPort: 0, networkInterfaces: () => ({}), neighbors: false } : {}) }); s.discovery.status = profile().status;
+      s.discovery = new (require('./discovery.cjs').Discovery)({ identity: s.identity,appVersion:app.getVersion(),name: profile().name, computerName:profile().computerName, port,knownComputers:()=>preferences.namedLanComputers(),knownEndpoints:()=>preferences.computers().filter(r=>!r.endpoint).map(r=>r.address), ...(smoke ? { discoveryPort: 0, networkInterfaces: () => ({}), neighbors: false } : {}) }); s.discovery.status = profile().status;
       s.discovery.on('change',value=>{let changed=false;for(const peer of value.peers)changed=rememberComputer(peer,{address:peer.endpoints[0]},peer.previewKind==='wallpaper')||changed;if(changed)computerChanged();if(!s.win.isDestroyed())s.win.webContents.send('discovery',decorateDiscovery(value));});
       s.discovery.start().catch(() => {});
       if(!smoke){saveSettings({lanListenPort:port});firewallCheck=null;}

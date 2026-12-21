@@ -27,12 +27,12 @@ function discoveryTargets(endpoints, networks, offset = 0) {
 }
 
 class Discovery extends EventEmitter {
-  constructor({ identity, name, port, discoveryPort = PORT, networkInterfaces, neighbors = process.platform === 'win32', ttl = 20000,knownEndpoints=()=>[],appVersion='' } = {}) {
-    super(); Object.assign(this, { identity, name, port, discoveryPort, networkInterfaces, neighbors, ttl,knownEndpoints,appVersion });
+  constructor({ identity, name, computerName, port, discoveryPort = PORT, networkInterfaces, neighbors = process.platform === 'win32', ttl = 20000,knownEndpoints=()=>[],knownComputers=()=>[],lookup=require('node:dns/promises').lookup,appVersion='' } = {}) {
+    super(); Object.assign(this, { identity, name, computerName, port, discoveryPort, networkInterfaces, neighbors, ttl,knownEndpoints,knownComputers,lookup,appVersion });
     this.peers = new Map(); this.senders = new Map(); this.errors = new Set(); this.closed = false; this.lastReply = new Map(); this.requests = new Set();
   }
-  presence() { return { service: 'ShatootConnect', version: 1,appVersion:this.appVersion,kind: 'presence', deviceId: this.identity.deviceId, name: String(this.name).slice(0, 60), status: this.status || 'available', port: this.port, capabilities: ['desktop', 'chat', 'files', 'groups'] }; }
-  snapshot() { return { peers: [...this.peers.values()].map(p => ({ ...p, endpoints: [...p.endpoints.keys()] })), interfaces: interfaces(this.networkInterfaces?.()), errors: [...this.errors] }; }
+  presence() { return { service: 'ShatootConnect', version: 1,appVersion:this.appVersion,kind: 'presence', deviceId: this.identity.deviceId, computerName:this.computerName, name: String(this.name).slice(0, 60), status: this.status || 'available', port: this.port, capabilities: ['desktop', 'chat', 'files', 'groups'] }; }
+  snapshot() { return { peers: [...this.peers.values()].map(p => ({ ...p, endpoints: [...p.endpoints.keys()].reverse() })), interfaces: interfaces(this.networkInterfaces?.()), errors: [...this.errors] }; }
   publish() {
     if(this.closed)return;
     const value=this.snapshot();
@@ -47,8 +47,13 @@ class Discovery extends EventEmitter {
     let value; try { value = JSON.parse(data); } catch { return; }
     if (value?.service !== 'ShatootConnect' || value.version !== 1 || !UUID.test(value.deviceId) || value.deviceId === this.identity.deviceId || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535 || typeof value.name !== 'string' || value.name.length > 60) return;
     if (this.peers.size >= 256 && !this.peers.has(value.deviceId)) return;
+    const endpoint = `${remote}:${value.port}`;
+    for (const [id, other] of this.peers) {
+      if (id !== value.deviceId && other.endpoints.delete(endpoint) && !other.endpoints.size) this.peers.delete(id);
+    }
     const peer = this.peers.get(value.deviceId) || { deviceId: value.deviceId, endpoints: new Map() };
-    peer.appVersion=require('../shared/profile.cjs').profile(value).appVersion;peer.name = value.name; peer.status = require('../shared/profile.cjs').profile(value).status; peer.lastSeen = Date.now(); peer.endpoints.set(`${remote}:${value.port}`, peer.lastSeen);
+    const metadata = require('../shared/profile.cjs').profile(value);
+    peer.appVersion=metadata.appVersion;peer.name = value.name; peer.status = metadata.status; if(metadata.computerName)peer.computerName=metadata.computerName; peer.lastSeen = Date.now(); peer.endpoints.set(endpoint, peer.lastSeen);
     for (const [endpoint, seen] of peer.endpoints) if (peer.lastSeen - seen > this.ttl || peer.endpoints.size > 8) peer.endpoints.delete(endpoint);
     this.peers.set(value.deviceId, peer); this.publish();
     if (value.kind === 'presence' && (!peer.profileAt || Date.now() - peer.profileAt > 30000) && (this.profileRequests || 0) < 4) this.loadProfile(peer,remote,value.port);
@@ -101,6 +106,10 @@ class Discovery extends EventEmitter {
       const endpoints = [...new Set([...this.knownEndpoints(), ...[...this.peers.values()].flatMap(p => [...p.endpoints.keys()])])].slice(0, 512);
       (async () => { for (let i = 0; i < endpoints.length && !this.closed; i += 16) await Promise.allSettled(endpoints.slice(i, i + 16).map(endpoint => { try { const url = new URL(`http://${endpoint}`); return this.probe(url.hostname, Number(url.port) || 8788); } catch {} })); })().catch(() => {}).finally(() => { this.knownProbing = false; });
     }
+    if (!this.nameProbing && Date.now() - (this.nameProbeAt || 0) >= 15000) {
+      this.nameProbeAt = Date.now(); this.nameProbing = true;
+      this.probeComputerNames().catch(() => {}).finally(() => { this.nameProbing = false; });
+    }
     if (!this.sweeping && Date.now() - (this.sweepAt || 0) >= 60000) {
       this.sweepAt = Date.now(); this.sweeping = true;
       const targets = discoveryTargets(this.knownEndpoints(), active, this.sweepOffset || 0); this.sweepOffset = (this.sweepOffset || 0) + 4;
@@ -112,12 +121,27 @@ class Discovery extends EventEmitter {
     const bytes = Buffer.from(JSON.stringify({ ...this.presence(), kind: 'query' }));
     for (const address of [GROUP, nic.broadcast]) { try { sender.send(bytes, this.discoveryPort, address, () => {}); } catch {} }
   }
-  async probe(address, port = 8788) {
+  async probeComputerNames() {
+    const computers = this.knownComputers().filter(computer => Date.now() - (this.peers.get(computer.deviceId)?.lastSeen || 0) > 5000);
+    for (let i=0;i<computers.length&&!this.closed;i+=4) {
+      await Promise.allSettled(computers.slice(i,i+4).map(async computer => {
+        const old = new URL(`http://${computer.address}`);
+        const resolved = await this.lookup(computer.name, { family:4 });
+        if (resolved.address !== old.hostname) await this.probe(resolved.address, Number(old.port)||8788, computer.deviceId);
+      }));
+    }
+  }
+  async probe(address, port = 8788, expectedDeviceId) {
     if (this.closed || !localAddress(address) || !Number.isInteger(port) || port < 1 || port > 65535) return;
     await new Promise(resolve => {
       const request = http.get({ hostname: address, port, path: '/presence', localAddress: sourceAddress(address, this.networkInterfaces?.()), agent: false, timeout: 1200 }, response => {
         let data = ''; response.on('data', chunk => { data += chunk; if (data.length > 1400) request.destroy(); });
-        response.on('end', () => { if (response.statusCode === 200 && !this.closed) this.ingest(Buffer.from(data), address); resolve(); });
+        response.on('end', () => {
+          if (response.statusCode === 200 && !this.closed) {
+            try { if (!expectedDeviceId || JSON.parse(data).deviceId === expectedDeviceId) this.ingest(Buffer.from(data), address); } catch {}
+          }
+          resolve();
+        });
         response.on('error', resolve);
       });
       this.requests.add(request);

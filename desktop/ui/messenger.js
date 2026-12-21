@@ -197,7 +197,7 @@ window.installMessenger = ({ api, self, internet, ensureInternet, remote, detach
     person(own,self);statusChoice.value=self.status||'available';for(const option of statusChoice.options)option.textContent=option.dataset.symbol+' '+tr(option.dataset.label);
     const list = $('chat-conversations');
     const items = [
-      ...engine.catalog.contacts.map(c => ({ id: `p:${c.deviceId}`, avatar:c.avatar, preview:c.preview, name:displayName(c), originalName:c.name, detail:c.route?.address || c.deviceId.slice(0, 8), category:c.category||engine.catalog.collections?.['p:'+c.deviceId]||'' })),
+      ...engine.catalog.contacts.map(c => ({ id: `p:${c.deviceId}`, avatar:c.avatar, preview:c.preview, name:displayName(c), originalName:c.name, computerName:c.computerName, detail:c.route?.address || c.deviceId.slice(0, 8), category:c.category||engine.catalog.collections?.['p:'+c.deviceId]||'' })),
       ...engine.catalog.groups.map(g => ({ id: `g:${g.id}`, avatar:g.avatar, preview:g.background, name:g.name, category:engine.catalog.collections?.['g:'+g.id]||'', detail:g.description }))
     ];
     const summaries = new Map((engine.catalog.conversations || []).map(summary => [summary.id, summary]));
@@ -218,7 +218,7 @@ window.installMessenger = ({ api, self, internet, ensureInternet, remote, detach
     const visibleItems = items.filter(item => {
       if (!collectionFilter.accept(item)) return false;
       if (!query) return true;
-      const nameMatches = [item.name, item.originalName].some(name => name?.toLocaleLowerCase().includes(query));
+      const nameMatches = [item.name, item.originalName, item.computerName].some(name => name?.toLocaleLowerCase().includes(query));
       if (!item.id.startsWith('p:')) return nameMatches;
       const id = item.id.slice(2);
       const addresses = [id, item.detail, ...(nearby.get(id) || [])].map(normalizedAddress);

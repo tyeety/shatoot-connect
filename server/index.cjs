@@ -53,7 +53,7 @@ function createSignalingServer({ port = 8787, host = '0.0.0.0', iceServers = [],
     const handshakeTimeout = setTimeout(() => { if (!ready) ws.close(1008, 'Handshake timed out'); }, 20000);
     async function prepare() {
       if (authenticating || ready) return; authenticating = true;
-      try { const config = await ice(); ready = true; send(ws, { type: 'ready', service: 'ShatootConnect', protocol: 2, features: ['fixed-password', 'collaboration-v1'], direct: !!directHostToken, ...config }); }
+      try { const config = await ice(); ready = true; const deviceId=directHostToken?[...rooms.values()][0]?.host.deviceId:undefined;send(ws, { type: 'ready', service: 'ShatootConnect', protocol: 2, features: ['fixed-password', 'collaboration-v1'], direct: !!directHostToken, deviceId, ...config }); }
       catch { send(ws, { type: 'error', message: 'Internet relay configuration failed. Contact the server administrator.' }); ws.close(1011, 'TURN unavailable'); }
     }
     if (enrollmentKey) send(ws, { type: 'hello', service: 'ShatootConnect', protocol: 2, requiresKey: true });
@@ -113,6 +113,7 @@ function createSignalingServer({ port = 8787, host = '0.0.0.0', iceServers = [],
         if (!a || now - a.start > 60000) { a = { start: now, count: 0 }; attempts.set(attemptKey, a); }
         if (++a.count > 5) return fail('تلاش زیاد؛ یک دقیقه صبر کنید.',{retryable:true,retryAfter:60000});
         const room = directHostToken && m.id === 'direct' ? [...rooms.values()][0] : rooms.get(String(m.id));
+        if (m.targetDeviceId && room?.host.deviceId && room.host.deviceId !== m.targetDeviceId) return fail('The IP address now belongs to a different computer.');
         const hash = crypto.createHash('sha256').update(typeof m.password === 'string' ? m.password.slice(0, 128) : '').digest();
         const lanPassword=!!directHostToken&&typeof m.password==='string'&&m.password.length>0;const passwordlessLan=!!directHostToken&&!m.password;
         if (!room || (!passwordlessLan&&!crypto.timingSafeEqual(room.hash, hash))) return fail('شناسه یا رمز اتصال درست نیست.',{retryable:true,reasonCode:'credentials-or-offline'});

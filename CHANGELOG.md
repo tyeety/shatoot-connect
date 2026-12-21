@@ -13,6 +13,13 @@ extracts the matching section and rejects missing or incomplete release notes.
 
 ### Fixed
 
+## 0.35.22 — 2026-12-21
+
+### Changed
+
+- Remember the operating system computer name and use the device ID to keep chats, passwords, favorites, shortcuts and history together when a LAN address changes.
+- Start desktop signaling before writing connection history and overlap chat setup with contact storage.
+
 ## 0.35.21 — 2026-12-12
 
 ### Added

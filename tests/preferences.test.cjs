@@ -127,3 +127,37 @@ test('wallpaper cache ignores legacy screenshots and does not rewrite identical 
  const before=JSON.stringify(storage());assert.equal(p.rememberComputer({deviceId,preview,previewKind:'wallpaper'}),undefined);assert.equal(JSON.stringify(storage()),before);
 });
 test('computer collections persist across saved cards, contact decoration and alias changes',()=>{const {preferences:p,storage}=fixture();const peer={deviceId:crypto.randomUUID(),address:'192.168.1.44',name:'Team'};p.rememberComputer(peer);p.renameComputer(peer,'Sales','Office');p.save({...peer,category:'Office'});assert.equal(p.decorate(peer).category,'Office');assert.equal(p.list()[0].category,'Office');p.renameComputer(peer,'New alias');assert.equal(p.decorate(peer).category,'Office');assert.ok(Object.values(storage().computerCards).some(c=>c.category==='Office'));assert.throws(()=>p.renameComputer(peer,'x','a'.repeat(61)));});
+
+test('a changing LAN address keeps the computer name, identity, passwords, favorites, shortcuts and history', () => {
+  const { preferences:p } = fixture();
+  const old = { address:'192.168.1.44' }, current = { address:'192.168.1.56:8788' };
+  const peer = { deviceId:crypto.randomUUID(), name:'Profile name', computerName:'WAREHOUSE-01' };
+  const favorite = p.save({ ...old, name:'Warehouse', password:'saved-password', category:'Office' });
+  p.attempt({ ...old,password:'last-password' });
+  p.pinComputer(old,true);
+  p.markShortcut(favorite);
+  const shortcut = p.shortcutName(favorite), recent = p.connected(old)[0];
+  p.rememberComputer(peer, old);
+  p.rememberComputer({ ...peer, name:'New display name', computerName:undefined }, current);
+  const reopened = new ClientPreferences(p);
+  const record = reopened.get(favorite);
+  assert.equal(record.address, current.address);
+  assert.equal(record.computerName, peer.computerName);
+  assert.equal(record.displayName, 'Warehouse');
+  assert.equal(record.password, 'saved-password');
+  assert.equal(reopened.recall(current), 'last-password');
+  assert.equal(reopened.shortcutName(favorite), shortcut);
+  assert.equal(reopened.decorate(peer,old).route.address, current.address);
+  assert.equal(reopened.computers()[0].category, 'Office');
+  assert.equal(reopened.computers()[0].pinned, true);
+  assert.equal(reopened.connected(current)[0].id, recent.id);
+  assert.equal(reopened.history().length, 1);
+  assert.equal(reopened.save({ ...current, deviceId:peer.deviceId }), favorite);
+  const other = { deviceId:crypto.randomUUID(), name:'Other device', computerName:peer.computerName };
+  reopened.rememberComputer(other,old);
+  assert.equal(reopened.decorate(old).deviceId, other.deviceId);
+  assert.equal(reopened.recall(old), '');
+  assert.equal(reopened.get(favorite).deviceId,peer.deviceId);
+  assert.equal(reopened.get(favorite).address,current.address);
+  assert.equal(reopened.recall(current), 'last-password');
+});
