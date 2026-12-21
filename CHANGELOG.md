@@ -13,7 +13,7 @@ extracts the matching section and rejects missing or incomplete release notes.
 
 ### Fixed
 
-## 0.35.22 — 2026-12-21
+## 0.35.23 — 2026-12-21
 
 ### Changed
 

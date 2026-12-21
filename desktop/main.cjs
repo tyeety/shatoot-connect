@@ -627,7 +627,7 @@ ipcMain.handle('direct-listener', async e => {
         ws.on('close', () => { clearTimeout(timer); reject(new Error('LAN listener closed.')); if (!s.win.isDestroyed()) s.win.webContents.send('direct-message', { type: 'ended', reason: 'LAN listener closed.' }); });
       });
       const addresses = Object.values(require('node:os').networkInterfaces()).flat().filter(n => n.family === 'IPv4' && !n.internal).map(n => `${n.address}:${port}`);
-      s.discovery = new (require('./discovery.cjs').Discovery)({ identity: s.identity,appVersion:app.getVersion(),name: profile().name, computerName:profile().computerName, port,knownComputers:()=>preferences.namedLanComputers(),knownEndpoints:()=>preferences.computers().filter(r=>!r.endpoint).map(r=>r.address), ...(smoke ? { discoveryPort: 0, networkInterfaces: () => ({}), neighbors: false } : {}) }); s.discovery.status = profile().status;
+      s.discovery = new (require('./discovery.cjs').Discovery)({ identity: s.identity,appVersion:app.getVersion(),name: profile().name, computerName:profile().computerName, port,knownComputers:()=>smoke?[]:preferences.namedLanComputers(),knownEndpoints:()=>preferences.computers().filter(r=>!r.endpoint).map(r=>r.address), ...(smoke ? { discoveryPort: 0, networkInterfaces: () => ({}), neighbors: false } : {}) }); s.discovery.status = profile().status;
       s.discovery.on('change',value=>{let changed=false;for(const peer of value.peers)changed=rememberComputer(peer,{address:peer.endpoints[0]},peer.previewKind==='wallpaper')||changed;if(changed)computerChanged();if(!s.win.isDestroyed())s.win.webContents.send('discovery',decorateDiscovery(value));});
       s.discovery.start().catch(() => {});
       if(!smoke){saveSettings({lanListenPort:port});firewallCheck=null;}

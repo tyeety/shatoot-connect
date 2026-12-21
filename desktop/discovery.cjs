@@ -122,7 +122,7 @@ class Discovery extends EventEmitter {
     for (const address of [GROUP, nic.broadcast]) { try { sender.send(bytes, this.discoveryPort, address, () => {}); } catch {} }
   }
   async probeComputerNames() {
-    const computers = this.knownComputers().filter(computer => Date.now() - (this.peers.get(computer.deviceId)?.lastSeen || 0) > 5000);
+    const computers = this.knownComputers().filter(computer => !this.peers.has(computer.deviceId));
     for (let i=0;i<computers.length&&!this.closed;i+=4) {
       await Promise.allSettled(computers.slice(i,i+4).map(async computer => {
         const old = new URL(`http://${computer.address}`);
